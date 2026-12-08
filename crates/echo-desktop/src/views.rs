@@ -40,7 +40,7 @@ use gpui::{
 };
 use home::*;
 pub(crate) use immersive::*;
-pub(crate) use lyrics::*;
+use lyrics::*;
 use menu_placement::{MenuAnchor, menu_bounds, menu_placement};
 pub(crate) use menus::*;
 pub(crate) use modals::*;
@@ -758,7 +758,9 @@ pub fn right_panel(
     };
     let body = match panel {
         RightPanel::Queue => queue_panel_body(app, width, cx),
-        RightPanel::Lyrics => lyric_status(app, muted).unwrap_or_else(|| lyric_list(app, cx)),
+        RightPanel::Lyrics => lyric_status(app, muted).unwrap_or_else(|| {
+            lyric_list(app, LyricColors::resolve(app), PANEL_LYRIC_ROW, false, cx)
+        }),
     };
 
     div()

@@ -20,7 +20,7 @@ echo is a native desktop music player and Spotify client written in Rust. echo b
   The Home page brings together quick picks, recent listening, top artists and songs, and new releases; open it with `ctrl-h` (`ctrl-shift-h` on macOS).
 - **Your whole library**: Playlists, albums, and followed artists in one sidebar, with Top Tracks, Recently Played, and Top Artists views.
 - **Full playback control**: Play/pause, next/previous, seek, shuffle, repeat, volume, queue, and device switching from the now-playing bar.
-- **Synced lyrics**: Time-synced lyrics inline in the player bar or as a full-screen view.
+- **Synced lyrics**: Time-synced lyrics inline in the player bar or as a full-screen view. They come from Spotify, or from a local file's own tags or a `.lrc` beside it; only when those have none are the track's title, artist and length sent to [LRCLIB](https://lrclib.net).
 - **What's New**: A feed of recent albums and singles from the artists you follow, refreshed at most every 6 hours.
 - **Blazing fast Liked Songs**: Your entire Liked Songs library is cached locally (`~/.config/echo/liked_songs.json`) for zero-latency scrolling, even with thousands of saved tracks. Keeping it current usually takes a single request; a full re-read is paced, resumable, and backs off when Spotify rate-limits.
 - **Library management**: Create, rename, delete, and organize playlists into folders; reorder tracks in your own playlists. Folders from your Spotify library are shown too (read-only), above echo's own.

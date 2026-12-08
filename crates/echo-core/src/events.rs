@@ -94,7 +94,7 @@ pub enum AppEvent {
     ReloadHeaderImage,
     FetchDevices,
     TransferPlayback(String),
-    FetchLyrics(String, String, String, u32),
+    FetchLyrics(crate::models::LyricsRequest),
     ForcePlaybackSync,
     CancelArtistPageLoad,
     FetchTopTracks {
@@ -218,7 +218,10 @@ pub enum WorkerEvent {
         total: Option<u32>,
     },
     DevicesLoaded(Vec<crate::models::Device>),
-    LyricsLoaded(Option<crate::models::Lyrics>),
+    LyricsLoaded {
+        track_id: String,
+        lyrics: Option<crate::models::Lyrics>,
+    },
     TopTracksLoaded(Vec<Track>),
     TopArtistsLoaded(Vec<crate::models::Artist>),
     RecentlyPlayedLoaded(Vec<Track>),

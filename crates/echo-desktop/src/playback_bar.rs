@@ -304,14 +304,17 @@ impl EchoApp {
             .condensed_lyrics_enabled
             .then(|| {
                 if let Some(lyrics) = self.state.playback.current_lyrics.as_ref() {
-                    if lyrics.lines.is_empty() {
+                    if lyrics.kind == echo_core::models::LyricKind::Instrumental {
                         return (
-                            views::tr(&self.state, "desktop.no_lyrics_found").to_string(),
+                            views::tr(&self.state, "desktop.instrumental").to_string(),
                             String::new(),
                         );
                     }
                     let progress = self.state.playback.display_progress_ms();
-                    let current = views::current_lyric_index(&lyrics.lines, progress);
+                    // Untimed lyrics have no current line to condense to.
+                    let Some(current) = lyrics.current_line(progress) else {
+                        return (String::new(), String::new());
+                    };
                     (
                         lyrics.lines[current].text.clone(),
                         lyrics

@@ -1013,6 +1013,47 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    fn timed(starts: &[u32]) -> Lyrics {
+        Lyrics::synced(
+            starts
+                .iter()
+                .map(|&start_ms| LyricLine {
+                    start_ms,
+                    text: String::new(),
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn the_current_lyric_line_is_the_last_one_started() {
+        let lyrics = timed(&[2_000, 0, 1_000]);
+        assert_eq!(lyrics.current_line(0), Some(0));
+        assert_eq!(lyrics.current_line(1_500), Some(1));
+        assert_eq!(lyrics.current_line(9_000), Some(2));
+    }
+
+    #[test]
+    fn before_the_first_lyric_line_the_first_is_current() {
+        assert_eq!(timed(&[500, 1_000]).current_line(100), Some(0));
+    }
+
+    #[test]
+    fn lyrics_without_timing_or_lines_have_no_current_line() {
+        assert_eq!(timed(&[]).current_line(100), None);
+        let plain = Lyrics::unsynced("one  \n\ntwo".lines());
+        assert_eq!(plain.current_line(100), None);
+        let texts: Vec<&str> = plain.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["one", "", "two"]);
+    }
+
+    #[test]
+    fn lyrics_stored_before_kinds_existed_load_as_synced() {
+        let lyrics: Lyrics =
+            serde_json::from_str(r#"{"lines":[{"start_ms":5,"text":"a"}]}"#).unwrap();
+        assert_eq!(lyrics.kind, LyricKind::Synced);
+    }
+
     #[test]
     fn stable_local_track_ids_are_deterministic() {
         let path = PathBuf::from("/music/Artist/Track.flac");
@@ -1232,15 +1273,101 @@ pub struct Device {
     pub volume_percent: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LyricLine {
+    /// When the line starts. Meaningful only in [`LyricKind::Synced`] lyrics.
     pub start_ms: u32,
     pub text: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum LyricKind {
+    /// Every line has a start time, so the views can follow the song.
+    #[default]
+    Synced,
+    /// The words without timing: shown as a plain text the listener scrolls.
+    Unsynced,
+    /// The track is known to have no words, which is not the same as none being found.
+    Instrumental,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Lyrics {
     pub lines: Vec<LyricLine>,
+    #[serde(default)]
+    pub kind: LyricKind,
+}
+
+impl Lyrics {
+    pub fn synced(mut lines: Vec<LyricLine>) -> Self {
+        lines.sort_by_key(|line| line.start_ms);
+        Self {
+            lines,
+            kind: LyricKind::Synced,
+        }
+    }
+
+    pub fn unsynced<'a>(lines: impl Iterator<Item = &'a str>) -> Self {
+        Self {
+            lines: lines
+                .map(|line| LyricLine {
+                    start_ms: 0,
+                    text: line.trim_end().to_string(),
+                })
+                .collect(),
+            kind: LyricKind::Unsynced,
+        }
+    }
+
+    pub fn instrumental() -> Self {
+        Self {
+            lines: Vec::new(),
+            kind: LyricKind::Instrumental,
+        }
+    }
+
+    pub fn is_synced(&self) -> bool {
+        self.kind == LyricKind::Synced
+    }
+
+    /// Index of the line playing at `progress_ms`: the last one that has started, or the first
+    /// before any has. `None` when the lyrics carry no timing or no lines.
+    pub fn current_line(&self, progress_ms: u32) -> Option<usize> {
+        if !self.is_synced() || self.lines.is_empty() {
+            return None;
+        }
+        Some(
+            self.lines
+                .partition_point(|line| line.start_ms <= progress_ms)
+                .saturating_sub(1),
+        )
+    }
+}
+
+/// What the worker needs to find lyrics for a track.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LyricsRequest {
+    pub track_id: String,
+    pub source: TrackSource,
+    pub local_path: Option<PathBuf>,
+    pub title: String,
+    pub artist: String,
+    pub duration_ms: u32,
+    pub image_url: Option<String>,
+}
+
+impl From<&PlaybackItem> for LyricsRequest {
+    fn from(item: &PlaybackItem) -> Self {
+        Self {
+            track_id: item.id.clone(),
+            source: item.source,
+            local_path: item.local_path.clone(),
+            title: item.title.clone(),
+            artist: item.artist.clone(),
+            duration_ms: item.duration_ms,
+            image_url: item.image_url.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

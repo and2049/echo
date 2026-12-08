@@ -42,17 +42,7 @@ pub fn handle_playback_started(
     }
     state.playback.playback_last_updated_at = Some(std::time::Instant::now());
 
-    if state.playback.current_lyric_track_id.as_deref() != Some(item.id.as_str()) {
-        state.playback.current_lyric_track_id = Some(item.id.clone());
-        state.playback.is_fetching_lyrics = true;
-        state.playback.current_lyrics = None;
-        let _ = app_tx.send(AppEvent::FetchLyrics(
-            item.id.clone(),
-            item.title.clone(),
-            item.artist.clone(),
-            item.duration_ms,
-        ));
-    }
+    request_lyrics(state, app_tx, &item);
 
     if let Some(url) = item.image_url {
         image_tasks::spawn_track_image_processing(
@@ -145,7 +135,29 @@ pub fn handle_track_image_processed(
     }
 }
 
-pub fn handle_lyrics_loaded(state: &mut AppState, lyrics: Option<crate::models::Lyrics>) {
+fn request_lyrics(
+    state: &mut AppState,
+    app_tx: &mpsc::UnboundedSender<AppEvent>,
+    item: &PlaybackItem,
+) {
+    if state.playback.current_lyric_track_id.as_deref() == Some(item.id.as_str()) {
+        return;
+    }
+    state.playback.current_lyric_track_id = Some(item.id.clone());
+    state.playback.is_fetching_lyrics = true;
+    state.playback.current_lyrics = None;
+    let _ = app_tx.send(AppEvent::FetchLyrics(item.into()));
+}
+
+/// Lyrics arrive after the track may have changed, so an answer for any other track is dropped.
+pub fn handle_lyrics_loaded(
+    state: &mut AppState,
+    track_id: &str,
+    lyrics: Option<crate::models::Lyrics>,
+) {
+    if state.playback.current_lyric_track_id.as_deref() != Some(track_id) {
+        return;
+    }
     state.playback.current_lyrics = lyrics;
     state.playback.is_fetching_lyrics = false;
 }
@@ -187,17 +199,7 @@ fn apply_synced_playback_item(
             let _ = app_tx.send(AppEvent::FetchQueue);
         }
 
-        if state.playback.current_lyric_track_id.as_deref() != Some(item.id.as_str()) {
-            state.playback.current_lyric_track_id = Some(item.id.clone());
-            state.playback.is_fetching_lyrics = true;
-            state.playback.current_lyrics = None;
-            let _ = app_tx.send(AppEvent::FetchLyrics(
-                item.id.clone(),
-                item.title.clone(),
-                item.artist.clone(),
-                item.duration_ms,
-            ));
-        }
+        request_lyrics(state, app_tx, &item);
     }
 
     if let Some(url) = item.image_url {
@@ -324,6 +326,41 @@ mod tests {
         assert_eq!(state.playback.playing_track_id.as_deref(), Some("b"));
         assert_eq!(state.playback.progress_ms, 7_000);
         assert!(state.playback.pending_resume.is_none());
+    }
+
+    fn lyrics(text: &str) -> crate::models::Lyrics {
+        crate::models::Lyrics::synced(vec![crate::models::LyricLine {
+            start_ms: 0,
+            text: text.to_string(),
+        }])
+    }
+
+    #[test]
+    fn lyrics_for_a_track_that_is_no_longer_playing_are_dropped() {
+        let mut state = AppState::new();
+        let (app_tx, mut app_rx) = mpsc::unbounded_channel();
+        let (worker_tx, _worker_rx) = mpsc::channel(8);
+
+        apply_synced_playback_item(item("a"), &mut state, &app_tx, &worker_tx);
+        apply_synced_playback_item(item("b"), &mut state, &app_tx, &worker_tx);
+        let requested: Vec<String> = std::iter::from_fn(|| app_rx.try_recv().ok())
+            .filter_map(|event| match event {
+                AppEvent::FetchLyrics(request) => Some(request.track_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(requested, ["a", "b"]);
+
+        handle_lyrics_loaded(&mut state, "a", Some(lyrics("stale")));
+        assert!(state.playback.current_lyrics.is_none());
+        assert!(state.playback.is_fetching_lyrics);
+
+        handle_lyrics_loaded(&mut state, "b", Some(lyrics("current")));
+        assert_eq!(
+            state.playback.current_lyrics.as_ref().unwrap().lines[0].text,
+            "current"
+        );
+        assert!(!state.playback.is_fetching_lyrics);
     }
 
     #[tokio::test]

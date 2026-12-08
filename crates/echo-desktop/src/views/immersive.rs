@@ -113,7 +113,7 @@ const IMMERSIVE_LYRICS_SHARE: f32 = 0.5;
 const IMMERSIVE_LYRIC_ROW: f32 = 40.0;
 
 /// The immersive view: the cover with the track's title and artist under it, that whole block
-/// centered in the left half; on the right the synced lyrics, centered on the cover, with the
+/// centered in the left half; on the right the lyrics, centered on the cover, with the
 /// seek bar and transport under them level with the caption; and top right, in the search
 /// bar's slots, the toggle, the queue (where the theme picker sits otherwise) and settings.
 /// Everything else — sidebar, navigation, search, playback bar — is gone until it is toggled
@@ -176,14 +176,19 @@ pub fn immersive_view(
             )
             .into_any_element(),
     };
-    let lyrics = lyric_status(app, muted).unwrap_or_else(|| {
-        lyric_window(
-            app,
-            LyricColors::immersive(&colors),
-            rows,
-            IMMERSIVE_LYRIC_ROW,
-        )
-    });
+    let lyric_colors = LyricColors::immersive(&colors);
+    let lyrics = match lyric_status(app, muted) {
+        Some(status) => status,
+        None if lyrics_are_synced(app) => {
+            lyric_window(app, lyric_colors, rows, IMMERSIVE_LYRIC_ROW)
+        }
+        None => div()
+            .h(px(rows as f32 * IMMERSIVE_LYRIC_ROW))
+            .flex()
+            .flex_col()
+            .child(lyric_list(app, lyric_colors, IMMERSIVE_LYRIC_ROW, true, cx))
+            .into_any_element(),
+    };
 
     div()
         .id("immersive")
@@ -297,29 +302,6 @@ pub fn immersive_view(
 #[cfg(test)]
 mod immersive_tests {
     use super::*;
-    use echo_core::models::LyricLine;
-
-    fn line(start_ms: u32) -> LyricLine {
-        LyricLine {
-            start_ms,
-            text: String::new(),
-        }
-    }
-
-    #[test]
-    fn current_lyric_is_last_started_line() {
-        let lines = [line(0), line(1_000), line(2_000)];
-        assert_eq!(current_lyric_index(&lines, 0), 0);
-        assert_eq!(current_lyric_index(&lines, 1_500), 1);
-        assert_eq!(current_lyric_index(&lines, 9_000), 2);
-    }
-
-    #[test]
-    fn current_lyric_before_first_line_is_first() {
-        let lines = [line(500), line(1_000)];
-        assert_eq!(current_lyric_index(&lines, 100), 0);
-        assert_eq!(current_lyric_index(&[], 100), 0);
-    }
 
     #[test]
     fn cover_edge_fits_the_narrower_axis() {

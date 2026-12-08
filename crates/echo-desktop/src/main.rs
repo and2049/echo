@@ -235,6 +235,9 @@ pub(crate) struct EchoApp {
     pub(crate) home_section_indices:
         std::collections::HashMap<echo_core::home::HomeShelfKind, usize>,
     pub(crate) lyrics_scroll: UniformListScrollHandle,
+    /// The track whose untimed lyrics have been scrolled to the top, so that happens once per
+    /// track and the listener's own scrolling is kept afterwards.
+    pub(crate) lyrics_scrolled_for: Option<String>,
     pub(crate) queue_panel_scroll: UniformListScrollHandle,
     /// The docked queue or lyrics column beside the main area; mirrored into the core's
     /// `queue_panel_open` so the queue keeps refreshing, and saved with the library config.
@@ -465,6 +468,7 @@ impl EchoApp {
             home_shelf_scrolls: std::collections::HashMap::new(),
             home_section_indices: std::collections::HashMap::new(),
             lyrics_scroll: UniformListScrollHandle::new(),
+            lyrics_scrolled_for: None,
             queue_panel_scroll: UniformListScrollHandle::new(),
             right_panel,
             drag_scroll: None,

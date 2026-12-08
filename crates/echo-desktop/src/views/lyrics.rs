@@ -1,20 +1,8 @@
 use super::*;
 
-/// Index of the lyric line playing at `progress_ms`: the last line that has started, or the
-/// first before any has.
-pub(crate) fn current_lyric_index(
-    lines: &[echo_core::models::LyricLine],
-    progress_ms: u32,
-) -> usize {
-    lines
-        .iter()
-        .take_while(|line| line.start_ms <= progress_ms)
-        .count()
-        .saturating_sub(1)
-}
-
 /// The colors a lyric line takes by its place in the song: the current line accented, lines
 /// already sung in the text color, upcoming ones muted.
+#[derive(Clone, Copy)]
 pub(super) struct LyricColors {
     fg: Hsla,
     muted: Hsla,
@@ -22,7 +10,7 @@ pub(super) struct LyricColors {
 }
 
 impl LyricColors {
-    fn resolve(app: &EchoApp) -> Self {
+    pub(super) fn resolve(app: &EchoApp) -> Self {
         let theme = &app.state.ui.active_theme;
         Self {
             fg: theme.text.gpui(WINDOW_FG()),
@@ -39,11 +27,12 @@ impl LyricColors {
         }
     }
 
-    fn line(&self, ix: usize, current: usize) -> Hsla {
-        match ix.cmp(&current) {
-            std::cmp::Ordering::Equal => self.accent,
-            std::cmp::Ordering::Greater => self.muted,
-            std::cmp::Ordering::Less => self.fg,
+    /// With no current line the lyrics are untimed, and every line reads as plain text.
+    fn line(&self, ix: usize, current: Option<usize>) -> Hsla {
+        match current.map(|current| ix.cmp(&current)) {
+            Some(std::cmp::Ordering::Equal) => self.accent,
+            Some(std::cmp::Ordering::Greater) => self.muted,
+            Some(std::cmp::Ordering::Less) | None => self.fg,
         }
     }
 }
@@ -75,12 +64,15 @@ fn lyric_row(text: SharedString, color: Hsla, height: f32, large: bool) -> Div {
 /// are lines to show.
 pub(super) fn lyric_status(app: &EchoApp, muted: Hsla) -> Option<AnyElement> {
     let playback = &app.state.playback;
+    use echo_core::models::LyricKind;
     let key = if playback.is_fetching_lyrics {
         "desktop.loading_lyrics"
-    } else if playback.current_lyrics.is_none() {
-        "desktop.no_lyrics"
     } else {
-        return None;
+        match playback.current_lyrics.as_ref().map(|lyrics| lyrics.kind) {
+            None => "desktop.no_lyrics",
+            Some(LyricKind::Instrumental) => "desktop.instrumental",
+            Some(LyricKind::Synced | LyricKind::Unsynced) => return None,
+        }
     };
     Some(
         div()
@@ -93,26 +85,59 @@ pub(super) fn lyric_status(app: &EchoApp, muted: Hsla) -> Option<AnyElement> {
     )
 }
 
-/// The panel's lyric list: every line, scrolled so the current one (by playback position) sits
-/// at the center whenever the list is long enough to allow it.
-pub(super) fn lyric_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> AnyElement {
-    let lines = app
-        .state
+/// Whether the playing track's lyrics carry line timing; the immersive view picks its layout by
+/// this.
+pub(super) fn lyrics_are_synced(app: &EchoApp) -> bool {
+    app.state
         .playback
         .current_lyrics
         .as_ref()
-        .map(|lyrics| lyrics.lines.as_slice())
-        .unwrap_or_default();
-    let current = current_lyric_index(lines, app.state.playback.display_progress_ms());
-    app.lyrics_scroll
-        .scroll_to_item(current, gpui::ScrollStrategy::Center);
+        .is_some_and(echo_core::models::Lyrics::is_synced)
+}
+
+fn current_lyric_line(app: &EchoApp) -> Option<usize> {
+    let playback = &app.state.playback;
+    playback
+        .current_lyrics
+        .as_ref()?
+        .current_line(playback.display_progress_ms())
+}
+
+/// Every lyric line as a scrollable list. Synced lyrics keep the current line (by playback
+/// position) at the center whenever the list is long enough to allow it. Untimed lyrics open
+/// at the top and are left where the listener scrolls them.
+pub(super) fn lyric_list(
+    app: &mut EchoApp,
+    colors: LyricColors,
+    row_height: f32,
+    large: bool,
+    cx: &mut Context<EchoApp>,
+) -> AnyElement {
+    let playback = &app.state.playback;
+    let line_count = playback
+        .current_lyrics
+        .as_ref()
+        .map_or(0, |lyrics| lyrics.lines.len());
+    match current_lyric_line(app) {
+        Some(current) => {
+            app.lyrics_scroll
+                .scroll_to_item(current, gpui::ScrollStrategy::Center);
+            app.lyrics_scrolled_for = None;
+        }
+        None if app.lyrics_scrolled_for != playback.current_lyric_track_id => {
+            app.lyrics_scroll
+                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+            app.lyrics_scrolled_for = playback.current_lyric_track_id.clone();
+        }
+        None => {}
+    }
 
     uniform_list(
         "lyric-lines",
-        lines.len(),
+        line_count,
         cx.processor(
-            |this: &mut EchoApp, range: std::ops::Range<usize>, _window, _cx| {
-                let colors = LyricColors::resolve(this);
+            move |this: &mut EchoApp, range: std::ops::Range<usize>, _window, _cx| {
+                let current = current_lyric_line(this);
                 let lines = this
                     .state
                     .playback
@@ -120,7 +145,6 @@ pub(super) fn lyric_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> AnyEle
                     .as_ref()
                     .map(|lyrics| lyrics.lines.as_slice())
                     .unwrap_or_default();
-                let current = current_lyric_index(lines, this.state.playback.display_progress_ms());
 
                 range
                     .map(|ix| {
@@ -128,13 +152,7 @@ pub(super) fn lyric_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> AnyEle
                             .get(ix)
                             .map(|line| line.text.clone())
                             .unwrap_or_default();
-                        lyric_row(
-                            text.into(),
-                            colors.line(ix, current),
-                            PANEL_LYRIC_ROW,
-                            false,
-                        )
-                        .id(ix)
+                        lyric_row(text.into(), colors.line(ix, current), row_height, large).id(ix)
                     })
                     .collect()
             },
@@ -145,7 +163,7 @@ pub(super) fn lyric_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> AnyEle
     .into_any_element()
 }
 
-/// The immersive lyrics: a fixed window of `rows` (odd) whole lines with the current line
+/// The immersive view's synced lyrics: a fixed window of `rows` (odd) whole lines with the current line
 /// pinned to the center row, so nothing is ever clipped and the first and last lines of a song
 /// sit exactly where the middle ones do. When the line advances the column glides up one row
 /// over [`LYRIC_GLIDE`]; the extra row above the window carries the line on its way out. Rows
@@ -163,7 +181,7 @@ pub(super) fn lyric_window(
         .as_ref()
         .map(|lyrics| lyrics.lines.as_slice())
         .unwrap_or_default();
-    let current = current_lyric_index(lines, app.state.playback.display_progress_ms());
+    let current = current_lyric_line(app).unwrap_or_default();
     let half = (rows / 2) as isize;
     let reach = (half + 1) as f32;
     let column: Vec<(isize, SharedString, Hsla)> = (-half - 1..=half)
@@ -173,7 +191,11 @@ pub(super) fn lyric_window(
                 .and_then(|ix| lines.get(ix))
                 .map(|line| SharedString::from(line.text.clone()))
                 .unwrap_or_default();
-            (offset, text, colors.line(ix.unwrap_or(current), current))
+            (
+                offset,
+                text,
+                colors.line(ix.unwrap_or(current), Some(current)),
+            )
         })
         .collect();
 
@@ -197,6 +219,6 @@ pub(super) fn lyric_window(
         .into_any_element()
 }
 
-const PANEL_LYRIC_ROW: f32 = 26.0;
+pub(super) const PANEL_LYRIC_ROW: f32 = 26.0;
 
 const LYRIC_GLIDE: std::time::Duration = std::time::Duration::from_millis(240);

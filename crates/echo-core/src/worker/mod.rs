@@ -6,6 +6,7 @@ pub mod errors;
 mod liked_songs;
 pub mod local_files;
 pub mod local_playback;
+mod lyrics;
 pub mod media;
 mod playlist_edit;
 mod rootlist;
@@ -75,6 +76,7 @@ pub struct Worker {
     spotify_mixer: Arc<parking_lot::Mutex<Option<Arc<dyn librespot_playback::mixer::Mixer>>>>,
     spotify_spirc: Arc<parking_lot::Mutex<Option<librespot_connect::Spirc>>>,
     spotify_session: SessionHolder,
+    lyrics_task: Option<tokio::task::JoinHandle<()>>,
     spotify_output_available: Arc<AtomicBool>,
     play_debounce: Option<(PlayDebounceKey, Instant)>,
     play_in_flight: Arc<AtomicBool>,
@@ -553,6 +555,7 @@ impl Worker {
             spotify_mixer: Arc::new(parking_lot::Mutex::new(None)),
             spotify_spirc: Arc::new(parking_lot::Mutex::new(None)),
             spotify_session: Arc::new(parking_lot::Mutex::new(None)),
+            lyrics_task: None,
             spotify_output_available: Arc::new(AtomicBool::new(true)),
             play_debounce: None,
             play_in_flight: Arc::new(AtomicBool::new(false)),
@@ -1790,15 +1793,23 @@ impl Worker {
                                     }
                                 }
                             }
-                            AppEvent::FetchLyrics(_track_id, title, artist, duration_ms) => {
-                                match api::lyrics::fetch_lyrics(&title, &artist, duration_ms).await {
-                                    Ok(lyrics) => {
-                                        let _ = self.tx.send(WorkerEvent::LyricsLoaded(lyrics)).await;
-                                    }
-                                    Err(_) => {
-                                        let _ = self.tx.send(WorkerEvent::LyricsLoaded(None)).await;
-                                    }
+                            AppEvent::FetchLyrics(request) => {
+                                // Only the playing track's lyrics are wanted, so skipping
+                                // through tracks leaves one lookup running, not one per skip.
+                                if let Some(task) = self.lyrics_task.take() {
+                                    task.abort();
                                 }
+                                let tx = self.tx.clone();
+                                let session = self.spotify_session.lock().clone();
+                                self.lyrics_task = Some(tokio::spawn(async move {
+                                    let lyrics = lyrics::fetch(session, &request).await;
+                                    let _ = tx
+                                        .send(WorkerEvent::LyricsLoaded {
+                                            track_id: request.track_id,
+                                            lyrics,
+                                        })
+                                        .await;
+                                }));
                             }
                             AppEvent::FetchDevices => {
                                 if let Some(ref sp) = spotify_opt

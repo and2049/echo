@@ -132,7 +132,9 @@ pub fn apply_worker_event(
         WorkerEvent::TrackImageProcessed { track_id, artwork } => {
             playback::handle_track_image_processed(state, track_id, artwork)
         }
-        WorkerEvent::LyricsLoaded(lyrics) => playback::handle_lyrics_loaded(state, lyrics),
+        WorkerEvent::LyricsLoaded { track_id, lyrics } => {
+            playback::handle_lyrics_loaded(state, &track_id, lyrics)
+        }
         WorkerEvent::AudioVisualizationReady(bands, flag) => {
             playback::handle_audio_visualization_ready(state, bands, flag)
         }

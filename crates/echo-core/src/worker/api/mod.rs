@@ -2,7 +2,6 @@ pub mod cache;
 pub mod client;
 pub mod first_party;
 pub mod library;
-pub mod lyrics;
 pub mod parse;
 pub mod playback;
 pub mod policy;
