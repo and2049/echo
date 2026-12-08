@@ -486,6 +486,7 @@ pub(super) fn queue_panel_body(
         )
     });
     let row_count = app.state.queue_rows().len();
+    let under_rule = now_playing.is_some();
 
     div()
         .flex_grow(1.0)
@@ -547,6 +548,8 @@ pub(super) fn queue_panel_body(
                             ),
                     ),
             )
+            .child(div().flex_none().h_1())
+            .child(section_rule(palette.border))
         })
         .child(if row_count == 0 {
             div()
@@ -558,7 +561,7 @@ pub(super) fn queue_panel_body(
                 .child(tr(&app.state, "desktop.queue_empty"))
                 .into_any_element()
         } else {
-            uniform_list(
+            let list = uniform_list(
                 "queue-panel-rows",
                 row_count,
                 cx.processor(move |this: &mut EchoApp, range: std::ops::Range<usize>, _window, cx| {
@@ -662,7 +665,21 @@ pub(super) fn queue_panel_body(
             )
             .track_scroll(&app.queue_panel_scroll)
             .flex_grow(1.0)
-            .into_any_element()
+            .when(under_rule, |list| list.mt(px(-QUEUE_PANEL_HEADER_LIFT)));
+            // The list starts with a header as tall as a track row, its label at the bottom.
+            // Lifted into a clipping frame, that label sits as far below the rule as the
+            // playing track sits above it, and scrolled rows still never cross the rule.
+            div()
+                .flex_grow(1.0)
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(list)
+                .into_any_element()
         })
         .into_any_element()
 }
+
+/// How much of the first queue header's empty top the panel hides under the rule.
+const QUEUE_PANEL_HEADER_LIFT: f32 = 20.0;

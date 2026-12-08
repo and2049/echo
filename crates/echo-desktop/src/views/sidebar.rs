@@ -43,6 +43,9 @@ pub fn sidebar(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement
         .child(home_link(app, cx))
         .child(library_tabs(app, cx))
         .child(browse_links(app, cx))
+        .child(section_rule(
+            DesktopPalette::resolve(&app.state.ui.active_theme).border,
+        ))
         .child(
             uniform_list(
                 "library-rows",
@@ -54,6 +57,9 @@ pub fn sidebar(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement
                 ),
             )
             .track_scroll(&app.library_scroll)
+            // Scrolls with the rows: at the top it matches the space between the rule and the
+            // browse pill above it, whose container pads it by 4 where a row's pill sits 2 in.
+            .pt(px(2.0))
             .on_drag_move(cx.listener(
                 |this: &mut EchoApp, event: &gpui::DragMoveEvent<DraggedTracks>, _window, cx| {
                     this.drag_autoscroll(

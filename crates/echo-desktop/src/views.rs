@@ -294,6 +294,12 @@ pub fn main_area(
 /// Join the library edge to the search header with an inner top-left corner. GPUI's
 /// overflow mask is rectangular, so paint the corner cutout after the scrolling content.
 /// The border belongs to this frame, not the sidebar/header, avoiding a square junction.
+/// A thin rule between a fixed block and the list scrolling under it, so rows passing beneath
+/// the block read as scrolled off rather than cut off.
+fn section_rule(color: Hsla) -> Div {
+    div().flex_none().w_full().h(px(1.0)).bg(color)
+}
+
 fn rounded_content_frame(body: AnyElement, background: Hsla, border: Hsla) -> impl IntoElement {
     div()
         .relative()
