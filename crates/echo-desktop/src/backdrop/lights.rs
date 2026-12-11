@@ -85,13 +85,12 @@ impl Disc {
 }
 
 pub fn paint(palette: &CoverPalette, base: Rgb, tone: Tone, phase: f32) -> Raster {
-    let (lo, hi) = tone.shape_luminance();
+    let colors = palette.shapes(tone, DISCS.len());
     let mut raster = Raster::new(SIZE, SIZE, base);
     for ix in paint_order() {
         let disc = &DISCS[ix];
         let (cx, cy) = disc.position(phase);
-        let color = palette.color(ix).with_luminance_in(lo, hi);
-        raster.disc(cx, cy, disc.radius, color, disc.presence(phase));
+        raster.disc(cx, cy, disc.radius, colors[ix], disc.presence(phase));
     }
     raster.blur(BLUR_RADIUS);
     raster.settle(base, FADE.0, FADE.1, FADE_DEPTH);

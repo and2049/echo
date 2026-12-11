@@ -11,11 +11,11 @@ pub(super) struct LyricColors {
 
 impl LyricColors {
     pub(super) fn resolve(app: &EchoApp) -> Self {
-        let theme = &app.state.ui.active_theme;
+        let c = app.colors();
         Self {
-            fg: theme.text.gpui(WINDOW_FG()),
-            muted: theme.text_muted.gpui(WINDOW_FG()),
-            accent: theme.primary.gpui(WINDOW_FG()),
+            fg: c.fg,
+            muted: c.muted,
+            accent: c.accent,
         }
     }
 
@@ -45,9 +45,7 @@ fn lyric_row(text: SharedString, color: Hsla, height: f32, large: bool) -> Div {
         .w_full()
         .h(px(height))
         .px_4()
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
+        .truncate()
         .map(|el| {
             if large {
                 el.text_xl().text_center()

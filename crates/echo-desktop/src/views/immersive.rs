@@ -150,31 +150,12 @@ pub fn immersive_view(
         edge.min(body_height * IMMERSIVE_LYRICS_SHARE),
         IMMERSIVE_LYRIC_ROW,
     );
-    let cover = playback
-        .playing_track_image
-        .as_ref()
-        .or(playback.previous_track_image.as_ref())
-        .cloned()
-        .and_then(|artwork| app.images.get(&artwork));
-    let cover = match cover {
+    let cover = match app.playing_cover() {
         Some(image) => cover_image(image, edge, 8.0).into_any_element(),
-        None => div()
-            .flex_none()
-            .w(px(edge))
-            .h(px(edge))
-            .rounded_lg()
-            .bg(colors.wash)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                svg()
-                    .path("icons/music-note.svg")
-                    .w(px(edge * 0.25))
-                    .h(px(edge * 0.25))
-                    .text_color(muted),
-            )
-            .into_any_element(),
+        None => {
+            let note = ("icons/music-note.svg", edge * 0.25, muted);
+            cover_placeholder(edge, 8.0, colors.wash, Some(note)).into_any_element()
+        }
     };
     let lyric_colors = LyricColors::immersive(&colors);
     let lyrics = match lyric_status(app, muted) {

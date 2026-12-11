@@ -4,15 +4,13 @@ use super::*;
 type OwnedQueueRow = (usize, Result<(usize, echo_core::models::Track), String>);
 
 pub(super) fn queue_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement {
-    let theme = &app.state.ui.active_theme;
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
+    let Colors { fg, muted, .. } = app.colors();
 
     let count = app.state.data.queue.len();
     let row_count = app.state.queue_rows().len();
     let recent = app.state.ui.queue_tab == QueueTab::Recent;
     let subtitle = if recent {
-        tr(&app.state, "ui.recently_played").to_string()
+        tr(&app.state, "desktop.recently_played").to_string()
     } else {
         tr(&app.state, "desktop.queue_upcoming").replace("{}", &count.to_string())
     };
@@ -29,7 +27,12 @@ pub(super) fn queue_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl I
                 .py_3()
                 .flex()
                 .flex_col()
-                .child(div().text_lg().text_color(fg).child(tr(&app.state, "ui.queue")))
+                .child(
+                    div()
+                        .text_lg()
+                        .text_color(fg)
+                        .child(tr(&app.state, "ui.queue")),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -41,145 +44,56 @@ pub(super) fn queue_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl I
         .child(if recent {
             recent_list(app, cx).into_any_element()
         } else if count == 0 {
-            div()
-                .flex_grow(1.0)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(muted)
-                .child(tr(&app.state, "desktop.queue_empty"))
-                .into_any_element()
+            centered_note(muted, tr(&app.state, "desktop.queue_empty"))
         } else {
             uniform_list(
                 "queue-rows",
                 row_count,
-                cx.processor(move |this: &mut EchoApp, range: std::ops::Range<usize>, _window, cx| {
-                    let theme = &this.state.ui.active_theme;
-                    let fg = theme.text.gpui(WINDOW_FG());
-                    let muted = theme.text_muted.gpui(WINDOW_FG());
-                    let palette = DesktopPalette::resolve(theme);
-                    let selected_bg = palette.row_selected;
-                    let secondary = theme.secondary.gpui(WINDOW_FG());
-                    let selected = this.state.ui.selected_queue_index;
-                    let visual = visual_range_in(&this.state, ActiveView::Queue);
-                    let picked = picked_in(&this.state, ActiveView::Queue);
-                    let has_manual = !this.state.data.manual_queue.is_empty();
-                    let drag_colors = DragColors::resolve(theme);
-                    // Cloned out first: the rows borrow the state the drag payload below mutates.
-                    let rows: Vec<OwnedQueueRow> = {
-                        let rows = this.state.queue_rows();
-                        range
-                            .map(|row_ix| {
-                                let row = match &rows[row_ix] {
-                                    QueueRow::Header(text) => Err(text.clone()),
-                                    QueueRow::Track(ix, track) => Ok((*ix, (*track).clone())),
-                                };
-                                (row_ix, row)
+                cx.processor(
+                    move |this: &mut EchoApp, range: std::ops::Range<usize>, _window, cx| {
+                        let Colors { fg, muted, .. } = this.colors();
+                        let selected = this.state.ui.selected_queue_index;
+                        let visual = visual_range_in(&this.state, ActiveView::Queue);
+                        let picked = picked_in(&this.state, ActiveView::Queue);
+                        let has_manual = !this.state.data.manual_queue.is_empty();
+                        let drags = RowDrags::new(&this.state, ActiveView::Queue);
+                        // Cloned out first: the rows borrow the state the drag payload below mutates.
+                        let rows: Vec<OwnedQueueRow> = {
+                            let rows = this.state.queue_rows();
+                            range
+                                .map(|row_ix| {
+                                    let row = match &rows[row_ix] {
+                                        QueueRow::Header(text) => Err(text.clone()),
+                                        QueueRow::Track(ix, track) => Ok((*ix, (*track).clone())),
+                                    };
+                                    (row_ix, row)
+                                })
+                                .collect()
+                        };
+
+                        rows.into_iter()
+                            .map(|(row_ix, row)| match row {
+                                Err(text) => queue_header(
+                                    text,
+                                    (row_ix == 0 && has_manual)
+                                        .then(|| tr(&this.state, "actions.clear_queue")),
+                                    COMPACT_PILL,
+                                    fg,
+                                    muted,
+                                    cx,
+                                ),
+                                Ok((ix, track)) => {
+                                    let marked = row_marked(ix, selected, visual, &picked);
+                                    let duration =
+                                        div().w(px(48.0)).child(format_time(track.duration_ms));
+                                    queue_track_row(
+                                        this, &drags, ix, track, marked, "queue", duration, cx,
+                                    )
+                                }
                             })
                             .collect()
-                    };
-
-                    rows.into_iter()
-                        .map(|(row_ix, row)| match row {
-                            Err(text) => queue_header(
-                                text,
-                                (row_ix == 0 && has_manual).then(|| tr(&this.state, "actions.clear_queue")),
-                                COMPACT_PILL,
-                                fg,
-                                muted,
-                                cx,
-                            ),
-                            Ok((ix, track)) => {
-                            let is_liked = this.state.data.liked_tracks.contains(&track.id);
-                            let payload = drag_payload(this, ActiveView::Queue, ix, &track);
-
-                            pill_row(ix, COMPACT_PILL, row_marked(ix, selected, visual, &picked), selected_bg, palette.row_hover, |row| {
-                                row.gap_3()
-                                .on_drag(payload, move |drag, _offset, _window, cx| {
-                                    track_drag_preview(drag, drag_colors, cx)
-                                })
-                                .on_click(cx.listener(move |this: &mut EchoApp, event: &gpui::ClickEvent, _window, cx| {
-                                    if event.modifiers().shift {
-                                        this.extend_selection_to(ix, cx);
-                                        return;
-                                    }
-                                    if is_pick_click(event) {
-                                        echo_core::intent::toggle_picked_row(&mut this.state, ix);
-                                        cx.notify();
-                                        return;
-                                    }
-                                    this.state.ui.selected_queue_index = ix;
-                                    if event.click_count() >= 2
-                                        && let Some(event) =
-                                            echo_core::intent::play_queue_track_at(&mut this.state, ix)
-                                    {
-                                        this.dispatch(event);
-                                    }
-                                    cx.notify();
-                                }))
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this: &mut EchoApp, event: &MouseDownEvent, _window, cx| {
-                                        this.state.ui.selected_queue_index = ix;
-                                        this.context_menu = None;
-                                        if let Some(ctx) = this.action_target() {
-                                            this.track_menu = Some(crate::TrackMenuState {
-                                                ctx,
-                                                position: Some(event.position),
-                                                selected: 0,
-                                                submenu: None,
-                                            });
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(div()
-                                            .flex_none()
-                                            .w(px(32.0))
-                                            .text_color(muted)
-                                            .child(row_number(&this.state, ix, selected)),)
-                                .child(
-                                    div()
-                                        .flex_grow(2.0)
-                                        .flex_basis(px(0.0))
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .text_color(fg)
-                                        .child(SharedString::from(track.name.clone())),
-                                )
-                                .child(
-                                    div()
-                                        .flex_grow(1.5)
-                                        .flex_basis(px(0.0))
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .text_color(muted)
-                                        .child(SharedString::from(track.artist.clone())),
-                                )
-                                .child(liked_cell(
-                                    "queue",
-                                    ix,
-                                    track.id.clone(),
-                                    is_liked,
-                                    secondary,
-                                    palette,
-                                    cx,
-                                ))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .w(px(48.0))
-                                        .text_color(muted)
-                                        .child(SharedString::from(format_time(track.duration_ms))),
-                                )
-                            })
-                            .into_any_element()
-                            }
-                        })
-                        .collect()
-                }),
+                    },
+                ),
             )
             .track_scroll(&app.queue_scroll)
             .flex_grow(1.0)
@@ -188,10 +102,7 @@ pub(super) fn queue_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl I
 }
 
 fn queue_tab_strip(app: &EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement {
-    let theme = &app.state.ui.active_theme;
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let palette = DesktopPalette::resolve(theme);
+    let c = app.colors();
     let active = app.state.ui.queue_tab;
     let tabs = [
         (
@@ -202,7 +113,7 @@ fn queue_tab_strip(app: &EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement
         (
             QueueTab::Recent,
             "queue-tab-recent",
-            tr(&app.state, "ui.recent"),
+            tr(&app.state, "desktop.recent"),
         ),
     ];
     div()
@@ -218,10 +129,10 @@ fn queue_tab_strip(app: &EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement
                 .py_1()
                 .rounded_md()
                 .text_sm()
-                .text_color(if is_active { fg } else { muted })
-                .when(is_active, |el| el.bg(palette.row_selected))
+                .text_color(if is_active { c.fg } else { c.muted })
+                .when(is_active, |el| el.bg(c.palette.row_selected))
                 .when(!is_active, |el| {
-                    el.hover(move |style| style.bg(palette.row_hover))
+                    el.hover(move |style| style.bg(c.palette.row_hover))
                 })
                 .child(label)
                 .on_click(cx.listener(
@@ -236,32 +147,20 @@ fn queue_tab_strip(app: &EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement
 }
 
 fn recent_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement {
-    let muted = app.state.ui.active_theme.text_muted.gpui(WINDOW_FG());
+    let muted = app.colors().muted;
     let row_count = app.state.data.recent_plays.len();
     if row_count == 0 {
-        return div()
-            .flex_grow(1.0)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(muted)
-            .child(tr(&app.state, "desktop.recent_empty"))
-            .into_any_element();
+        return centered_note(muted, tr(&app.state, "desktop.recent_empty"));
     }
     uniform_list(
         "recent-rows",
         row_count,
         cx.processor(
             move |this: &mut EchoApp, range: std::ops::Range<usize>, _window, cx| {
-                let theme = &this.state.ui.active_theme;
-                let fg = theme.text.gpui(WINDOW_FG());
-                let muted = theme.text_muted.gpui(WINDOW_FG());
-                let palette = DesktopPalette::resolve(theme);
-                let secondary = theme.secondary.gpui(WINDOW_FG());
                 let selected = this.state.ui.selected_queue_index;
                 let visual = visual_range_in(&this.state, ActiveView::Queue);
                 let picked = picked_in(&this.state, ActiveView::Queue);
-                let drag_colors = DragColors::resolve(theme);
+                let drags = RowDrags::new(&this.state, ActiveView::Queue);
                 let now = std::time::SystemTime::now().into();
                 // Cloned out first: the records borrow the state the drag payload below mutates.
                 let rows: Vec<(usize, echo_core::models::Track, String)> = range
@@ -278,118 +177,9 @@ fn recent_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement
 
                 rows.into_iter()
                     .map(|(ix, track, played)| {
-                        let is_liked = this.state.data.liked_tracks.contains(&track.id);
-                        let payload = drag_payload(this, ActiveView::Queue, ix, &track);
-
-                        pill_row(
-                            ix,
-                            COMPACT_PILL,
-                            row_marked(ix, selected, visual, &picked),
-                            palette.row_selected,
-                            palette.row_hover,
-                            |row| {
-                                row.gap_3()
-                                    .on_drag(payload, move |drag, _offset, _window, cx| {
-                                        track_drag_preview(drag, drag_colors, cx)
-                                    })
-                                    .on_click(cx.listener(
-                                        move |this: &mut EchoApp,
-                                              event: &gpui::ClickEvent,
-                                              _window,
-                                              cx| {
-                                            if event.modifiers().shift {
-                                                this.extend_selection_to(ix, cx);
-                                                return;
-                                            }
-                                            if is_pick_click(event) {
-                                                echo_core::intent::toggle_picked_row(
-                                                    &mut this.state,
-                                                    ix,
-                                                );
-                                                cx.notify();
-                                                return;
-                                            }
-                                            this.state.ui.selected_queue_index = ix;
-                                            if event.click_count() >= 2
-                                                && let Some(event) =
-                                                    echo_core::intent::play_queue_track_at(
-                                                        &mut this.state,
-                                                        ix,
-                                                    )
-                                            {
-                                                this.dispatch(event);
-                                            }
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(
-                                            move |this: &mut EchoApp,
-                                                  event: &MouseDownEvent,
-                                                  _window,
-                                                  cx| {
-                                                this.state.ui.selected_queue_index = ix;
-                                                this.context_menu = None;
-                                                if let Some(ctx) = this.action_target() {
-                                                    this.track_menu = Some(crate::TrackMenuState {
-                                                        ctx,
-                                                        position: Some(event.position),
-                                                        selected: 0,
-                                                        submenu: None,
-                                                    });
-                                                }
-                                                cx.notify();
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .w(px(32.0))
-                                            .text_color(muted)
-                                            .child(row_number(&this.state, ix, selected)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_grow(2.0)
-                                            .flex_basis(px(0.0))
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .text_color(fg)
-                                            .child(SharedString::from(track.name.clone())),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_grow(1.5)
-                                            .flex_basis(px(0.0))
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .text_color(muted)
-                                            .child(SharedString::from(track.artist.clone())),
-                                    )
-                                    .child(liked_cell(
-                                        "recent",
-                                        ix,
-                                        track.id.clone(),
-                                        is_liked,
-                                        secondary,
-                                        palette,
-                                        cx,
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .w(px(112.0))
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(SharedString::from(played)),
-                                    )
-                            },
-                        )
-                        .into_any_element()
+                        let marked = row_marked(ix, selected, visual, &picked);
+                        let played_at = div().w(px(112.0)).text_xs().child(played);
+                        queue_track_row(this, &drags, ix, track, marked, "recent", played_at, cx)
                     })
                     .collect()
             },
@@ -397,6 +187,79 @@ fn recent_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement
     )
     .track_scroll(&app.queue_scroll)
     .flex_grow(1.0)
+    .into_any_element()
+}
+
+/// A track row of the queue or the Recent tab, ending in `trailing` (duration or play time).
+/// `ix` is the track's index in its list, which is what selection, drag and play address.
+#[allow(clippy::too_many_arguments)]
+fn queue_track_row(
+    this: &mut EchoApp,
+    drags: &RowDrags,
+    ix: usize,
+    track: echo_core::models::Track,
+    marked: bool,
+    like_section: &'static str,
+    trailing: Div,
+    cx: &mut Context<EchoApp>,
+) -> AnyElement {
+    let c = this.colors();
+    let selected = this.state.ui.selected_queue_index;
+    let is_liked = this.state.data.liked_tracks.contains(&track.id);
+    let (name, artist, id) = (track.name.clone(), track.artist.clone(), track.id.clone());
+    let payload = drags.payload(this, ix, track);
+    pill_row(
+        ix,
+        COMPACT_PILL,
+        marked,
+        c.palette.row_selected,
+        c.palette.row_hover,
+        |row| {
+            row.gap_3()
+                .on_drag(payload, move |drag, _offset, _window, cx| {
+                    track_drag_preview(drag, c, cx)
+                })
+                .on_click(cx.listener(
+                    move |this: &mut EchoApp, event: &gpui::ClickEvent, _window, cx| {
+                        if event.modifiers().shift {
+                            this.extend_selection_to(ix, cx);
+                            return;
+                        }
+                        if is_pick_click(event) {
+                            echo_core::intent::toggle_picked_row(&mut this.state, ix);
+                            cx.notify();
+                            return;
+                        }
+                        this.state.ui.selected_queue_index = ix;
+                        this.run(cx, |state| {
+                            (event.click_count() >= 2)
+                                .then(|| echo_core::intent::play_queue_track_at(state, ix))
+                                .flatten()
+                        });
+                    },
+                ))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(
+                        move |this: &mut EchoApp, event: &MouseDownEvent, _window, cx| {
+                            this.state.ui.selected_queue_index = ix;
+                            this.open_track_menu(None, event.position, cx);
+                        },
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(32.0))
+                        .text_color(c.muted)
+                        .child(row_number(&this.state, ix, selected)),
+                )
+                .child(text_cell(2.0, c.fg, name))
+                .child(text_cell(1.5, c.muted, artist))
+                .child(liked_cell(like_section, ix, id, is_liked, c, cx))
+                .child(trailing.flex_none().text_color(c.muted))
+        },
+    )
     .into_any_element()
 }
 
@@ -448,10 +311,7 @@ fn queue_header(
                     .child(label)
                     .on_click(cx.listener(
                         |this: &mut EchoApp, _: &gpui::ClickEvent, _window, cx| {
-                            if let Some(event) = echo_core::intent::clear_queue(&mut this.state) {
-                                this.dispatch(event);
-                            }
-                            cx.notify();
+                            this.run(cx, echo_core::intent::clear_queue);
                         },
                     )),
             )
@@ -468,21 +328,19 @@ pub(super) fn queue_panel_body(
     cx: &mut Context<EchoApp>,
 ) -> AnyElement {
     let show_duration = panel_layout::show_queue_duration(width);
-    let theme = &app.state.ui.active_theme;
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let accent = theme.primary.gpui(WINDOW_FG());
-    let palette = DesktopPalette::resolve(theme);
-    let playback = &app.state.playback;
-    let now_playing = playback.playing_track_id.is_some().then(|| {
+    let Colors {
+        muted,
+        accent,
+        palette,
+        ..
+    } = app.colors();
+    let now_playing = app.state.playback.playing_track_id.is_some().then(|| {
+        let cover = app.playing_cover();
+        let playback = &app.state.playback;
         (
             SharedString::from(playback.playing_track_title.clone()),
             SharedString::from(playback.playing_track_artist.clone()),
-            playback
-                .playing_track_image
-                .as_ref()
-                .or(playback.previous_track_image.as_ref())
-                .cloned()
-                .and_then(|artwork| app.images.get(&artwork)),
+            cover,
         )
     });
     let row_count = app.state.queue_rows().len();
@@ -515,60 +373,23 @@ pub(super) fn queue_panel_body(
                     .gap_3()
                     .child(match cover {
                         Some(image) => cover_image(image, 32.0, 4.0).into_any_element(),
-                        None => div()
-                            .flex_none()
-                            .size(px(32.0))
-                            .rounded_sm()
-                            .bg(palette.wash)
-                            .into_any_element(),
+                        None => cover_placeholder(32.0, 4.0, palette.wash, None).into_any_element(),
                     })
                     .child(
-                        div()
-                            .min_w_0()
-                            .flex_grow(1.0)
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(accent)
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .overflow_hidden()
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .overflow_hidden()
-                                    .child(artist),
-                            ),
+                        two_line(title, accent, artist, muted).flex_grow(1.0),
                     ),
             )
             .child(div().flex_none().h_1())
             .child(section_rule(palette.border))
         })
         .child(if row_count == 0 {
-            div()
-                .flex_grow(1.0)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(muted)
-                .child(tr(&app.state, "desktop.queue_empty"))
-                .into_any_element()
+            centered_note(muted, tr(&app.state, "desktop.queue_empty"))
         } else {
             let list = uniform_list(
                 "queue-panel-rows",
                 row_count,
                 cx.processor(move |this: &mut EchoApp, range: std::ops::Range<usize>, _window, cx| {
-                    let theme = &this.state.ui.active_theme;
-                    let fg = theme.text.gpui(WINDOW_FG());
-                    let muted = theme.text_muted.gpui(WINDOW_FG());
-                    let palette = DesktopPalette::resolve(theme);
+                    let Colors { fg, muted, palette, .. } = this.colors();
                     let has_manual = !this.state.data.manual_queue.is_empty();
                     // Cloned out first: the rows borrow the state the thumbnails below mutate.
                     let rows: Vec<(usize, Option<String>, Option<echo_core::models::Track>)> = {
@@ -596,57 +417,22 @@ pub(super) fn queue_panel_body(
                             let Some(track) = track else {
                                 return div().into_any_element();
                             };
-                            let thumb = thumb_element(this, track.image_url.as_deref(), 32.0, false, muted);
+                            let thumb = thumb_element(this, track.image_url.as_deref(), 32.0, false);
                             let ctx = ActionMenuContext::from(&track);
                             pill_row(ix, TRACK_PILL, false, palette.row_selected, palette.row_hover, |row| {
                                 row.gap_3()
                                     .on_click(cx.listener(move |this: &mut EchoApp, event: &gpui::ClickEvent, _window, cx| {
-                                        if event.click_count() >= 2
-                                            && let Some(event) =
-                                                echo_core::intent::play_queue_track_at(&mut this.state, ix)
-                                        {
-                                            this.dispatch(event);
-                                        }
-                                        cx.notify();
+                                        this.run(cx, |state| (event.click_count() >= 2).then(|| echo_core::intent::play_queue_track_at(state, ix)).flatten());
                                     }))
                                     .on_mouse_down(
                                         MouseButton::Right,
                                         cx.listener(move |this: &mut EchoApp, event: &MouseDownEvent, _window, cx| {
-                                            this.context_menu = None;
-                                            this.track_menu = Some(crate::TrackMenuState {
-                                                ctx: ctx.clone(),
-                                                position: Some(event.position),
-                                                selected: 0,
-                                                submenu: None,
-                                            });
-                                            cx.notify();
+                                            this.open_track_menu(Some(ctx.clone()), event.position, cx);
                                         }),
                                     )
                                     .child(thumb)
                                     .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_grow(1.0)
-                                            .flex()
-                                            .flex_col()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .text_color(fg)
-                                                    .whitespace_nowrap()
-                                                    .text_ellipsis()
-                                                    .overflow_hidden()
-                                                    .child(SharedString::from(track.name.clone())),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .whitespace_nowrap()
-                                                    .text_ellipsis()
-                                                    .overflow_hidden()
-                                                    .child(SharedString::from(track.artist.clone())),
-                                            ),
+                                        two_line(track.name.clone(), fg, track.artist.clone(), muted).flex_grow(1.0),
                                     )
                                     .when(show_duration, |row| {
                                         row.child(

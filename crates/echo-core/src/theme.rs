@@ -270,13 +270,16 @@ pub struct ResolvedTheme {
     /// desktop doesn't know, and values that fail to parse, are dropped. Empty for themes
     /// listing only base colors (the desktop then derives everything).
     pub desktop_overrides: std::collections::HashMap<String, ThemeColor>,
+    revision: u64,
 }
 
 impl ResolvedTheme {
     pub fn from_theme(theme: &Theme) -> Self {
         use NamedColor::*;
+        static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let parse = |s: &str, fallback: ThemeColor| ThemeColor::from_str(s).unwrap_or(fallback);
         Self {
+            revision: NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             primary: parse(&theme.primary, ThemeColor::Named(Cyan)),
             secondary: parse(&theme.secondary, ThemeColor::Named(Yellow)),
             background: parse(&theme.background, ThemeColor::Reset),
@@ -295,6 +298,13 @@ impl ResolvedTheme {
                 })
                 .collect(),
         }
+    }
+
+    /// Unique to each resolution; clones share it. A cache of anything derived from the
+    /// theme stays valid exactly as long as the revision it was built from is current, since
+    /// the private field forces every new value through [`Self::from_theme`].
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 }
 
@@ -544,5 +554,13 @@ mod tests {
         let resolved = ResolvedTheme::from_theme(&theme);
         assert_eq!(resolved.primary, ThemeColor::Rgb(255, 0, 0));
         assert_eq!(resolved.secondary, ThemeColor::Named(NamedColor::Yellow));
+    }
+
+    #[test]
+    fn every_resolution_gets_a_new_revision_and_clones_keep_theirs() {
+        let first = ResolvedTheme::from_theme(&Theme::default());
+        let second = ResolvedTheme::from_theme(&Theme::default());
+        assert_ne!(first.revision(), second.revision());
+        assert_eq!(first.clone().revision(), first.revision());
     }
 }

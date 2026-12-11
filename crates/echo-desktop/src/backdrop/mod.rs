@@ -19,10 +19,13 @@
 //! the loop and uploaded once, and each frame paints the two nearest with the second at a
 //! crossfade opacity. Modes paint soft, slow fields, so the crossfade reads as motion.
 //! [`BackdropCache`] keeps the last result and the clock. A change of cover, theme fallback or
-//! mode gets an immediate one-frame stub (keyframe 0, painted on the spot) and a [`Build`] for
-//! the caller to run off the UI thread; [`BackdropCache::install`] swaps the finished frames
-//! in if nothing changed meanwhile. The textures a rebuild replaces are handed back through
-//! [`BackdropCache::release`], because gpui's atlas never evicts on its own.
+//! mode switches the colors at once but paints nothing on the UI thread (a nebula keyframe
+//! takes a quarter of a second): until the first picture lands the view keeps the previous
+//! pictures when they share the tone, else a flat base. The caller runs the [`Build`] off the
+//! UI thread, first [`Build::still`], a one-frame stub, then [`Build::run`], the whole loop;
+//! [`BackdropCache::install`] swaps each in if nothing changed meanwhile. The textures a
+//! rebuild replaces are handed back through [`BackdropCache::release`], because gpui's atlas
+//! never evicts on its own.
 
 mod aurora;
 mod lights;
@@ -32,7 +35,8 @@ mod palette;
 mod raster;
 mod vinyl;
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use echo_core::artwork::SharedArtwork;
@@ -86,6 +90,16 @@ impl Tone {
             Self::Dark => DARK_SHAPE_LUMINANCE,
             Self::Light => LIGHT_SHAPE_LUMINANCE,
         }
+    }
+}
+
+impl CoverPalette {
+    /// The first `n` of [`CoverPalette::color`], clamped into `tone`'s shape luminance.
+    fn shapes(&self, tone: Tone, n: usize) -> Vec<Rgb> {
+        let (lo, hi) = tone.shape_luminance();
+        (0..n)
+            .map(|ix| self.color(ix).with_luminance_in(lo, hi))
+            .collect()
     }
 }
 
@@ -191,18 +205,27 @@ impl Backdrop {
 
 /// The keyframes of one backdrop, ready to paint anywhere but the UI thread; [`Build::run`]
 /// spreads them over the machine's cores. Pure data, so it can cross to a background task.
+/// It stops between keyframes once the cache has moved on to another generation.
 pub struct Build {
     generation: u64,
+    live: Arc<AtomicU64>,
     mode: BackdropMode,
     palette: CoverPalette,
     colors: ImmersiveColors,
+    first: Option<Arc<RenderImage>>,
 }
 
 /// What a [`Build`] produced, for [`BackdropCache::install`].
 pub struct Built {
     generation: u64,
-    colors: ImmersiveColors,
+    stage: Stage,
     frames: Vec<Arc<RenderImage>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Still,
+    Full,
 }
 
 impl Build {
@@ -212,36 +235,76 @@ impl Build {
             .into_render_image(BLEED_GUARD)
     }
 
-    pub fn run(self) -> Built {
+    fn superseded(&self) -> bool {
+        self.live.load(Ordering::Relaxed) != self.generation
+    }
+
+    /// Keyframe 0 alone, to show while [`Build::run`] paints the rest; `run` reuses it. `None`
+    /// once superseded.
+    pub fn still(&mut self) -> Option<Built> {
+        if self.superseded() {
+            return None;
+        }
+        let first = self.keyframe(0);
+        self.first = Some(first.clone());
+        Some(Built {
+            generation: self.generation,
+            stage: Stage::Still,
+            frames: vec![first],
+        })
+    }
+
+    /// The whole loop, or `None` once superseded.
+    pub fn run(self) -> Option<Built> {
+        let frames = self.paint_loop(|k| match &self.first {
+            Some(first) if k == 0 => first.clone(),
+            _ => self.keyframe(k),
+        })?;
+        Some(Built {
+            generation: self.generation,
+            stage: Stage::Full,
+            frames,
+        })
+    }
+
+    /// Every keyframe from `paint`, the workers taking the next unpainted one in turn so fast
+    /// and slow cores finish together, each checking for supersession before it starts one.
+    fn paint_loop(
+        &self,
+        paint: impl Fn(usize) -> Arc<RenderImage> + Sync,
+    ) -> Option<Vec<Arc<RenderImage>>> {
         let count = keyframes(self.mode);
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(count);
-        let per_thread = count.div_ceil(threads);
-        let mut frames: Vec<Option<Arc<RenderImage>>> = vec![None; count];
+        let next = AtomicUsize::new(0);
+        let slots: Vec<OnceLock<Arc<RenderImage>>> = (0..count).map(|_| OnceLock::new()).collect();
         std::thread::scope(|scope| {
-            for (chunk_ix, chunk) in frames.chunks_mut(per_thread).enumerate() {
-                let build = &self;
-                scope.spawn(move || {
-                    for (i, slot) in chunk.iter_mut().enumerate() {
-                        *slot = Some(build.keyframe(chunk_ix * per_thread + i));
+            for _ in 0..build_threads().min(count) {
+                scope.spawn(|| {
+                    while !self.superseded() {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(slot) = slots.get(k) else { break };
+                        slot.set(paint(k)).ok();
                     }
                 });
             }
         });
-        Built {
-            generation: self.generation,
-            colors: self.colors,
-            frames: frames.into_iter().flatten().collect(),
+        if self.superseded() {
+            return None;
         }
+        slots.into_iter().map(OnceLock::into_inner).collect()
     }
+}
+
+/// Every core but one: the UI thread and the audio decoder each need a core to stay smooth,
+/// and they mostly idle, so one spare core covers both.
+fn build_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1))
 }
 
 /// The last backdrop, what it was built from, the loop clock, the build waiting for a thread,
 /// and the textures replaced backdrops left in the atlas.
 pub struct BackdropCache {
-    last: Option<(BackdropMode, Source, Arc<Backdrop>)>,
-    generation: u64,
+    current: Option<Current>,
+    generation: Arc<AtomicU64>,
     pending: Option<Build>,
     started: Instant,
     retired: Vec<Arc<RenderImage>>,
@@ -250,11 +313,37 @@ pub struct BackdropCache {
 impl Default for BackdropCache {
     fn default() -> Self {
         Self {
-            last: None,
-            generation: 0,
+            current: None,
+            generation: Arc::default(),
             pending: None,
             started: Instant::now(),
             retired: Vec::new(),
+        }
+    }
+}
+
+struct Current {
+    mode: BackdropMode,
+    source: Source,
+    shown: Shown,
+}
+
+/// How far the pictures for the current source have come.
+enum Shown {
+    /// None painted yet: the previous source's pictures when they share the tone, else a flat
+    /// base, under the new source's colors.
+    Placeholder(Arc<Backdrop>),
+    /// Keyframe 0 alone, while the rest of the loop paints.
+    Still(Arc<Backdrop>),
+    Full(Arc<Backdrop>),
+}
+
+impl Shown {
+    fn backdrop(&self) -> &Arc<Backdrop> {
+        match self {
+            Shown::Placeholder(backdrop) | Shown::Still(backdrop) | Shown::Full(backdrop) => {
+                backdrop
+            }
         }
     }
 }
@@ -286,7 +375,8 @@ impl Source {
 impl BackdropCache {
     /// The backdrop for `cover`, or for `fallback` when there is none (local files often have
     /// no art; see [`theme_palette`]), rebuilt only when either or the mode changes. A rebuild
-    /// returns a still stub at once and leaves the full build in [`BackdropCache::take_build`].
+    /// returns a placeholder in the new colors at once and leaves the pictures to paint in
+    /// [`BackdropCache::take_build`].
     pub fn get(
         &mut self,
         mode: BackdropMode,
@@ -297,29 +387,41 @@ impl BackdropCache {
             Some(art) => Source::Cover(art.clone()),
             None => Source::Theme(fallback.clone()),
         };
-        match &self.last {
-            Some((last_mode, last, backdrop)) if *last_mode == mode && last.same(&source) => {
-                backdrop.clone()
-            }
-            _ => {
-                let palette = source.palette();
-                let colors = ImmersiveColors::derive(&palette);
-                self.generation += 1;
-                let build = Build {
-                    generation: self.generation,
-                    mode,
-                    palette,
-                    colors,
-                };
-                let stub = Arc::new(Backdrop {
-                    colors,
-                    frames: vec![build.keyframe(0)],
-                });
-                self.pending = Some(build);
-                self.replace(mode, source, stub.clone());
-                stub
-            }
+        if let Some(current) = &self.current
+            && current.mode == mode
+            && current.source.same(&source)
+        {
+            return current.shown.backdrop().clone();
         }
+        let palette = source.palette();
+        let colors = ImmersiveColors::derive(&palette);
+        let frames = match self.current.take() {
+            Some(previous) if previous.shown.backdrop().colors.tone == colors.tone => {
+                previous.shown.backdrop().frames.clone()
+            }
+            previous => {
+                if let Some(previous) = previous {
+                    self.retired
+                        .extend(previous.shown.backdrop().frames.iter().cloned());
+                }
+                vec![raster::Raster::new(1, 1, colors.base).into_render_image(BLEED_GUARD)]
+            }
+        };
+        self.pending = Some(Build {
+            generation: self.generation.fetch_add(1, Ordering::Relaxed) + 1,
+            live: self.generation.clone(),
+            mode,
+            palette,
+            colors,
+            first: None,
+        });
+        let placeholder = Arc::new(Backdrop { colors, frames });
+        self.current = Some(Current {
+            mode,
+            source,
+            shown: Shown::Placeholder(placeholder.clone()),
+        });
+        placeholder
     }
 
     /// The build the last [`BackdropCache::get`] left behind, if any: run it off the UI
@@ -328,24 +430,43 @@ impl BackdropCache {
         self.pending.take()
     }
 
-    /// Swaps a finished build's frames in, unless the cover or mode has moved on since.
+    /// Swaps a build's frames in, unless the cover or mode has moved on since.
     pub fn install(&mut self, built: Built) {
-        if built.generation != self.generation {
+        let Some(current) = self.current.as_mut() else {
+            return;
+        };
+        if built.generation != self.generation.load(Ordering::Relaxed)
+            || (built.stage == Stage::Still && matches!(current.shown, Shown::Full(_)))
+        {
             return;
         }
-        if let Some((mode, source, stub)) = self.last.take() {
-            self.retired.extend(stub.frames.iter().cloned());
-            let full = Arc::new(Backdrop {
-                colors: built.colors,
-                frames: built.frames,
-            });
-            self.last = Some((mode, source, full));
-        }
+        let replaced = current.shown.backdrop();
+        self.retired.extend(
+            replaced
+                .frames
+                .iter()
+                .filter(|old| !built.frames.iter().any(|new| Arc::ptr_eq(old, new)))
+                .cloned(),
+        );
+        let backdrop = Arc::new(Backdrop {
+            colors: replaced.colors,
+            frames: built.frames,
+        });
+        current.shown = match built.stage {
+            Stage::Still => Shown::Still(backdrop),
+            Stage::Full => Shown::Full(backdrop),
+        };
     }
 
-    fn replace(&mut self, mode: BackdropMode, source: Source, backdrop: Arc<Backdrop>) {
-        if let Some((_, _, old)) = self.last.replace((mode, source, backdrop)) {
-            self.retired.extend(old.frames.iter().cloned());
+    /// Lets go of every picture, for when the view closes: the next [`BackdropCache::get`]
+    /// starts over from a placeholder, and builds still running stop and are not installed.
+    /// The palette is not worth keeping: extracting it again takes well under a millisecond.
+    pub fn suspend(&mut self) {
+        if let Some(current) = self.current.take() {
+            self.retired
+                .extend(current.shown.backdrop().frames.iter().cloned());
+            self.generation.fetch_add(1, Ordering::Relaxed);
+            self.pending = None;
         }
     }
 
@@ -403,8 +524,11 @@ mod tests {
             mode,
             palette: palette.clone(),
             colors,
+            first: None,
+            live: Arc::default(),
         }
-        .run();
+        .run()
+        .unwrap();
         Backdrop {
             colors,
             frames: built.frames,
@@ -557,58 +681,164 @@ mod tests {
         assert!(Arc::ptr_eq(&a, &b) && t == 0.0);
     }
 
+    fn art(r: u8, g: u8, b: u8) -> SharedArtwork {
+        Arc::new(echo_core::artwork::Artwork {
+            width: 1,
+            height: 1,
+            pixels: vec![r, g, b, 255],
+        })
+    }
+
+    fn released(cache: &mut BackdropCache) -> usize {
+        let mut count = 0;
+        cache.release(|_| count += 1);
+        count
+    }
+
+    fn is_flat(backdrop: &Backdrop) -> bool {
+        let texels = 1 + 2 * BLEED_GUARD as u32;
+        backdrop.frames.len() == 1 && u32::from(backdrop.frames[0].size(0).width) == texels
+    }
+
     #[test]
-    fn cache_stubs_then_installs_and_ignores_stale_builds() {
+    fn cache_shows_a_placeholder_then_the_still_then_the_loop_and_ignores_stale_builds() {
         let theme = CoverPalette::from_colors(vec![Rgb::from_u8(0, 200, 200)]);
-        let art = |v: u8| {
-            Arc::new(echo_core::artwork::Artwork {
-                width: 1,
-                height: 1,
-                pixels: vec![v, 0, 0, 255],
-            })
-        };
-        let (a, b) = (art(200), art(20));
+        let (a, b) = (art(200, 0, 0), art(20, 20, 120));
         let mut cache = BackdropCache::default();
-        let first = cache.get(BackdropMode::Lights, Some(&a), &theme);
-        assert_eq!(first.frames.len(), 1);
-        let build = cache.take_build().expect("a miss leaves a build");
+        let placeholder = cache.get(BackdropMode::Lights, Some(&a), &theme);
+        assert!(is_flat(&placeholder));
+        let mut build = cache.take_build().expect("a miss leaves a build");
         assert!(cache.take_build().is_none());
         assert!(Arc::ptr_eq(
-            &first,
+            &placeholder,
             &cache.get(BackdropMode::Lights, Some(&a), &theme)
         ));
-        let mut released = 0;
-        cache.release(|_| released += 1);
-        assert_eq!(released, 0);
-        cache.install(build.run());
+        assert_eq!(released(&mut cache), 0);
+
+        cache.install(build.still().unwrap());
+        let still = cache.get(BackdropMode::Lights, Some(&a), &theme);
+        assert!(still.frames.len() == 1 && !is_flat(&still));
+        assert_eq!(released(&mut cache), 1);
+        cache.install(build.run().unwrap());
         let full = cache.get(BackdropMode::Lights, Some(&a), &theme);
-        assert!(!Arc::ptr_eq(&first, &full) && full.frames.len() == KEYFRAMES);
-        cache.release(|_| released += 1);
-        assert_eq!(released, 1);
+        assert_eq!(full.frames.len(), KEYFRAMES);
+        assert!(Arc::ptr_eq(&full.frames[0], &still.frames[0]));
+        assert_eq!(
+            released(&mut cache),
+            0,
+            "the still is the loop's first frame"
+        );
+
         let second = cache.get(BackdropMode::Lights, Some(&b), &theme);
-        let stale = cache.take_build().unwrap();
+        assert!(Arc::ptr_eq(&second.frames[0], &full.frames[0]));
+        assert_eq!(second.frames.len(), KEYFRAMES);
+        assert_ne!(second.colors.background, full.colors.background);
+        let mut stale = cache.take_build().unwrap();
+        let finished_before_superseded = stale.still().unwrap();
         let third = cache.get(BackdropMode::Mesh, Some(&b), &theme);
-        let current = cache.take_build().unwrap();
-        cache.install(stale.run());
+        assert!(Arc::ptr_eq(&third.frames[0], &full.frames[0]));
+        let mut current = cache.take_build().unwrap();
+        assert_eq!(
+            released(&mut cache),
+            0,
+            "placeholders keep the shown pictures"
+        );
+        assert!(stale.run().is_none());
+        cache.install(finished_before_superseded);
         assert!(Arc::ptr_eq(
             &third,
             &cache.get(BackdropMode::Mesh, Some(&b), &theme)
         ));
-        cache.install(current.run());
+        let still = current.still().unwrap();
+        cache.install(current.run().unwrap());
+        cache.install(still);
         let installed = cache.get(BackdropMode::Mesh, Some(&b), &theme);
-        assert!(
-            !Arc::ptr_eq(&third, &installed)
-                && installed.frames.len() == keyframes(BackdropMode::Mesh)
-        );
-        released = 0;
-        cache.release(|_| released += 1);
-        assert_eq!(released, KEYFRAMES + 2);
-        assert!(!Arc::ptr_eq(&second, &installed));
+        assert_eq!(installed.frames.len(), keyframes(BackdropMode::Mesh));
+        assert_eq!(released(&mut cache), KEYFRAMES);
+
         let fallback = cache.get(BackdropMode::Mesh, None, &theme);
         assert!(Arc::ptr_eq(
             &fallback,
             &cache.get(BackdropMode::Mesh, None, &theme)
         ));
+    }
+
+    #[test]
+    fn a_superseded_build_stops_between_keyframes() {
+        let theme = CoverPalette::from_colors(vec![Rgb::from_u8(0, 200, 200)]);
+        let mut cache = BackdropCache::default();
+        cache.get(BackdropMode::Nebula, Some(&art(20, 20, 120)), &theme);
+        let mut build = cache.take_build().unwrap();
+        cache.get(BackdropMode::Nebula, Some(&art(120, 20, 20)), &theme);
+        assert!(build.still().is_none());
+
+        let build = cache.take_build().unwrap();
+        let blank = || raster::Raster::new(1, 1, Rgb::BLACK).into_render_image(0);
+        let painted = AtomicUsize::new(0);
+        let live = cache.generation.clone();
+        let frames = build.paint_loop(|_| {
+            if painted.fetch_add(1, Ordering::Relaxed) == 3 {
+                live.fetch_add(1, Ordering::Relaxed);
+            }
+            blank()
+        });
+        assert!(frames.is_none());
+        let painted = painted.into_inner();
+        assert!(
+            painted <= 4 + build_threads(),
+            "{painted} of {} keyframes",
+            keyframes(BackdropMode::Nebula)
+        );
+        assert!(build.run().is_none());
+    }
+
+    #[test]
+    fn suspending_releases_every_picture_and_stops_the_build() {
+        let theme = CoverPalette::from_colors(vec![Rgb::from_u8(0, 200, 200)]);
+        let cover = art(20, 20, 120);
+        let mut cache = BackdropCache::default();
+        cache.get(BackdropMode::Mesh, Some(&cover), &theme);
+        let mut build = cache.take_build().unwrap();
+        cache.install(build.still().unwrap());
+        cache.install(build.run().unwrap());
+        released(&mut cache);
+        let mut running = {
+            cache.get(BackdropMode::Lights, Some(&cover), &theme);
+            cache.take_build().unwrap()
+        };
+        let early = running.still().unwrap();
+
+        cache.suspend();
+        assert_eq!(released(&mut cache), keyframes(BackdropMode::Mesh));
+        assert!(running.run().is_none());
+        cache.install(early);
+        cache.suspend();
+        assert_eq!(released(&mut cache), 0, "nothing installs while suspended");
+
+        let reopened = cache.get(BackdropMode::Lights, Some(&cover), &theme);
+        assert!(is_flat(&reopened));
+        assert!(cache.take_build().is_some());
+    }
+
+    #[test]
+    fn a_change_of_tone_drops_the_previous_pictures_for_a_flat_base() {
+        let theme = CoverPalette::from_colors(vec![Rgb::from_u8(0, 200, 200)]);
+        let mut cache = BackdropCache::default();
+        cache.get(BackdropMode::Mesh, Some(&art(20, 20, 120)), &theme);
+        let mut build = cache.take_build().unwrap();
+        cache.install(build.still().unwrap());
+        cache.install(build.run().unwrap());
+        released(&mut cache);
+        let light = cache.get(BackdropMode::Mesh, Some(&art(250, 240, 200)), &theme);
+        assert_eq!(light.colors.tone, Tone::Light);
+        assert!(is_flat(&light));
+        let base = light.colors.base;
+        let texel = &light.frames[0].as_bytes(0).unwrap()[..3];
+        assert_eq!(
+            texel,
+            [base.b, base.g, base.r].map(|v| (v * 255.0).round() as u8)
+        );
+        assert_eq!(released(&mut cache), keyframes(BackdropMode::Mesh));
     }
 
     #[test]

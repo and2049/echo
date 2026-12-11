@@ -20,7 +20,6 @@ mod playlist_ui;
 mod regions;
 mod single_instance;
 mod text_field;
-mod text_input;
 mod theme;
 mod tray;
 mod views;
@@ -40,8 +39,7 @@ use gpui::{
 };
 use gpui_platform::application;
 pub(crate) use playback_bar::*;
-pub(crate) use text_input::*;
-use theme::{DesktopPalette, ToGpui, WINDOW_BG, WINDOW_FG};
+use text_field::{InputFilter, TextField, TextFieldEvent};
 
 actions!(
     echo,
@@ -148,7 +146,7 @@ enum Scrub {
 struct PanelResize {
     start_x: Pixels,
     start_width: f32,
-    right: bool,
+    edge: views::ResizeEdge,
 }
 
 #[derive(Clone)]
@@ -190,6 +188,10 @@ pub(crate) enum UpdateState {
 }
 
 impl UpdateState {
+    fn is_busy(&self) -> bool {
+        matches!(self, Self::Checking | Self::Downloading(_))
+    }
+
     fn from_error(error: echo_core::update::UpdateError) -> Self {
         use echo_core::update::UpdateError as E;
         let message = error.to_string();
@@ -208,15 +210,21 @@ pub(crate) struct EchoApp {
     pub(crate) app_tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
     pub(crate) worker_tx: tokio::sync::mpsc::Sender<echo_core::events::WorkerEvent>,
     pub(crate) images: images::ImageCache,
-    pub(crate) search_field: Entity<text_field::TextField>,
+    pub(crate) search_field: Entity<TextField>,
     /// A query to show in the search box, set where no context is at hand to update the field
     /// (a search started from history or the command bar) and applied on the next render.
     pub(crate) pending_search_text: Option<String>,
     _search_field_changed: gpui::Subscription,
     pub(crate) search_focus: FocusHandle,
     command_focus: FocusHandle,
-    pub(crate) setup_id_focus: FocusHandle,
-    pub(crate) setup_secret_focus: FocusHandle,
+    /// The `:`/`/` bar's field, mirroring `command_buffer` or `search_query` by mode.
+    pub(crate) command_field: Entity<TextField>,
+    _command_field_changed: gpui::Subscription,
+    /// The setup card's client id and (masked) secret, mirroring `setup_client_id` and
+    /// `setup_client_secret`.
+    pub(crate) setup_id_field: Entity<TextField>,
+    pub(crate) setup_secret_field: Entity<TextField>,
+    _setup_fields_changed: [gpui::Subscription; 2],
     pub(crate) setup_uri_copied: bool,
     pub(crate) library_scroll: UniformListScrollHandle,
     pub(crate) tracks_scroll: UniformListScrollHandle,
@@ -272,9 +280,9 @@ pub(crate) struct EchoApp {
     pub(crate) settings_open: bool,
     /// The settings dropdown whose menu is showing, by its control id.
     pub(crate) settings_dropdown: Option<&'static str>,
-    pub(crate) settings_path_input: String,
-    pub(crate) settings_path_cursor: usize,
-    pub(crate) settings_path_focus: FocusHandle,
+    pub(crate) settings_path_field: Entity<TextField>,
+    pub(crate) playlist_fields: playlist_ui::PlaylistFields,
+    _settings_path_changed: gpui::Subscription,
     pub(crate) settings_scroll: ScrollHandle,
     pub(crate) update_state: UpdateState,
     started_at: std::time::Instant,
@@ -285,6 +293,7 @@ pub(crate) struct EchoApp {
     restarting: bool,
     launch_executable: Option<std::path::PathBuf>,
     dock_icon: dock_icon::DockIcon,
+    colors: theme::ColorsCache,
     pub(crate) help_open: bool,
     pub(crate) help_scroll: ScrollHandle,
     pub(crate) context_menu: Option<ContextMenuState>,
@@ -303,7 +312,6 @@ pub(crate) struct EchoApp {
     shelf_scrub: Option<gpui::ScrollHandle>,
     panel_resizing: Option<PanelResize>,
     titlebar_should_move: bool,
-    mono_font: SharedString,
     focus_handle: FocusHandle,
     tokio: tokio::runtime::Handle,
 }
@@ -360,41 +368,6 @@ pub(crate) enum DragList {
     Library,
 }
 
-/// Picks a fixed-pitch family that is actually installed. gpui matches families by exact name
-/// against the system font database — there is no generic "monospace" alias and no substitution
-/// when the name misses, so naming one font hard-codes a platform: "Consolas" is Windows-only,
-/// and on Linux it silently fell through to the proportional UI font, which shears the ECHO
-/// wordmark's box-drawing rows out of alignment. Ordered platform-native first, then the
-/// families a desktop Linux install is likely to have; all of these cover U+2500–U+259F.
-fn resolve_mono_font(cx: &App) -> SharedString {
-    const CANDIDATES: &[&str] = &[
-        "Consolas",         // Windows
-        "Menlo",            // macOS
-        "DejaVu Sans Mono", // Debian/Ubuntu default
-        "Liberation Mono",  // Fedora/RHEL default
-        "Noto Sans Mono",   // GNOME
-        "Ubuntu Mono",      // Ubuntu
-        "JetBrains Mono",   // common developer install
-        "Source Code Pro",  //
-        "Courier New",      //
-    ];
-
-    let available = cx.text_system().all_font_names();
-    CANDIDATES
-        .iter()
-        .find(|candidate| available.iter().any(|name| name == *candidate))
-        .map(|name| SharedString::from(*name))
-        // Nothing known is installed, so take anything self-describing as monospace rather
-        // than falling back to a proportional face and mangling the art.
-        .or_else(|| {
-            available
-                .iter()
-                .find(|name| name.to_ascii_lowercase().contains("mono"))
-                .map(|name| SharedString::from(name.clone()))
-        })
-        .unwrap_or_else(|| SharedString::from("monospace"))
-}
-
 impl EchoApp {
     fn new(boot: echo_core::bootstrap::Bootstrap, cx: &mut Context<Self>) -> Self {
         let echo_core::bootstrap::Bootstrap {
@@ -435,10 +408,31 @@ impl EchoApp {
         }
 
         let search_focus = cx.focus_handle();
-        let search_field = cx.new(|_| {
-            text_field::TextField::new(search_focus.clone(), text_field::InputFilter::DropNewlines)
-        });
+        let search_field =
+            cx.new(|_| TextField::new(search_focus.clone(), InputFilter::DropNewlines));
         let search_field_changed = cx.subscribe(&search_field, |_, _, _, cx| cx.notify());
+        let command_focus = cx.focus_handle();
+        let command_field =
+            cx.new(|_| TextField::new(command_focus.clone(), InputFilter::DropNewlines));
+        let command_field_changed = cx.subscribe(&command_field, Self::on_command_field_event);
+        let setup_id_field =
+            cx.new(|cx| TextField::new(cx.focus_handle(), InputFilter::StripPastedWhitespace));
+        let setup_secret_field = cx.new(|cx| {
+            TextField::new(cx.focus_handle(), InputFilter::StripPastedWhitespace).masked()
+        });
+        let setup_fields_changed = [
+            cx.subscribe(&setup_id_field, |this, field, _, cx| {
+                this.state.ui.setup_client_id = field.read(cx).text().to_string();
+                cx.notify();
+            }),
+            cx.subscribe(&setup_secret_field, |this, field, _, cx| {
+                this.state.ui.setup_client_secret = field.read(cx).text().to_string();
+                cx.notify();
+            }),
+        ];
+        let settings_path_field =
+            cx.new(|cx| TextField::new(cx.focus_handle(), InputFilter::TrimPasted));
+        let settings_path_changed = cx.subscribe(&settings_path_field, |_, _, _, cx| cx.notify());
 
         Self {
             state,
@@ -449,9 +443,12 @@ impl EchoApp {
             pending_search_text: None,
             _search_field_changed: search_field_changed,
             search_focus,
-            command_focus: cx.focus_handle(),
-            setup_id_focus: cx.focus_handle(),
-            setup_secret_focus: cx.focus_handle(),
+            command_focus,
+            command_field,
+            _command_field_changed: command_field_changed,
+            setup_id_field,
+            setup_secret_field,
+            _setup_fields_changed: setup_fields_changed,
             setup_uri_copied: false,
             library_scroll: UniformListScrollHandle::new(),
             tracks_scroll: UniformListScrollHandle::new(),
@@ -494,9 +491,9 @@ impl EchoApp {
             sort_menu_index: 0,
             settings_open: false,
             settings_dropdown: None,
-            settings_path_input: String::new(),
-            settings_path_cursor: 0,
-            settings_path_focus: cx.focus_handle(),
+            settings_path_field,
+            _settings_path_changed: settings_path_changed,
+            playlist_fields: playlist_ui::PlaylistFields::new(cx),
             settings_scroll: ScrollHandle::new(),
             update_state: UpdateState::Idle,
             started_at: std::time::Instant::now(),
@@ -507,6 +504,7 @@ impl EchoApp {
             restarting: false,
             launch_executable: std::env::current_exe().ok(),
             dock_icon: Default::default(),
+            colors: Default::default(),
             help_open: false,
             help_scroll: ScrollHandle::new(),
             context_menu: None,
@@ -523,7 +521,6 @@ impl EchoApp {
             shelf_scrub: None,
             panel_resizing: None,
             titlebar_should_move: false,
-            mono_font: resolve_mono_font(cx),
             focus_handle,
             tokio: tokio::runtime::Handle::current(),
         }
@@ -691,21 +688,6 @@ impl EchoApp {
         self.state.save_library_config();
     }
 
-    // The add-to-playlist flyout. The track menu's "Add to playlist" row opens a second panel
-    // beside it rather than the full-screen picker `a` uses, so the choice stays in one gesture.
-
-    // Vim-style command mode (`:`) and track filter (`/`) — a bar above the playback bar that
-    // owns key handling while one of the modes is active. The command registry itself lives in
-    // `echo_core::commands`.
-
-    // Transport, all via the shared intents (optimistic flip + worker event).
-
-    // Drag-to-scrub: mouse-down on a bar starts it, window-level mouse-move updates the state
-    // optimistically for live feedback, and release fires the worker event once.
-
-    // Both docks track drags at window level and persist only on release. The right dock's
-    // left edge moves in the opposite direction to the library's right edge.
-
     /// Sends an intent-produced event to the worker with its required side channels: a
     /// LoadContextTracks with cover art also kicks off the header image fetch, and
     /// ReloadHeaderImage is handled entirely here (the worker has no handler for it).
@@ -739,21 +721,21 @@ impl EchoApp {
         }
         let _ = self.app_tx.send(event);
     }
-}
 
-/// A small round icon button for the playback bar. `icon` is an embedded SVG path (see
-/// [`assets`]), tinted with `color` like any themed text.
-/// The `:sort` argument that produces `sort`, so the picker can mark the active option.
-pub(crate) fn sort_arg(sort: echo_core::app::TrackSort) -> &'static str {
-    use echo_core::app::TrackSort;
-    match sort {
-        TrackSort::Original => "original",
-        TrackSort::Title => "title",
-        TrackSort::Artist => "artist",
-        TrackSort::Album => "album",
-        TrackSort::Duration => "duration",
-        TrackSort::Added => "added",
-        TrackSort::AddedBy => "addedby",
+    pub(crate) fn colors(&self) -> theme::Colors {
+        self.colors.get(&self.state.ui.active_theme)
+    }
+
+    /// Applies an intent to the state, dispatches the event it produces, if any, and repaints.
+    pub(crate) fn run<E: Into<Option<AppEvent>>>(
+        &mut self,
+        cx: &mut Context<Self>,
+        intent: impl FnOnce(&mut echo_core::app::AppState) -> E,
+    ) {
+        if let Some(event) = intent(&mut self.state).into() {
+            self.dispatch(event);
+        }
+        cx.notify();
     }
 }
 

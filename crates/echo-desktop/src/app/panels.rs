@@ -18,7 +18,10 @@ impl EchoApp {
     /// Opens, closes or swaps the docked panel. Opening the queue fetches it once; the core's
     /// `queue_visible` keeps it fresh from there.
     pub(crate) fn set_right_panel(&mut self, panel: Option<RightPanel>, cx: &mut Context<Self>) {
-        if self.panel_resizing.is_some_and(|resize| resize.right) {
+        if self
+            .panel_resizing
+            .is_some_and(|resize| resize.edge == views::ResizeEdge::RightPanel)
+        {
             self.finish_panel_resize(cx);
         }
         self.right_panel = panel;
@@ -38,9 +41,7 @@ impl EchoApp {
     }
 
     pub(crate) fn open_devices(&mut self, cx: &mut Context<Self>) {
-        let event = echo_core::intent::open_device_picker(&mut self.state);
-        self.dispatch(event);
-        cx.notify();
+        self.run(cx, echo_core::intent::open_device_picker);
     }
 
     pub(crate) fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
@@ -72,11 +73,7 @@ impl EchoApp {
             echo_core::intent::exit_visual(&mut self.state);
         } else if self.context_menu.is_some() {
             self.context_menu = None;
-        } else if self
-            .track_menu
-            .as_ref()
-            .is_some_and(|menu| menu.submenu.is_some())
-        {
+        } else if self.submenu_open() {
             // The flyout is the topmost layer: escape steps back to the menu items.
             self.close_playlist_submenu(cx);
         } else if self.track_menu.is_some() {
@@ -120,14 +117,10 @@ impl EchoApp {
             self.state.data.search_results = Default::default();
             self.state.ui.search_context_query.clear();
             self.state.ui.status_message = None;
-            if self.state.data.tracklist_image_url.is_some() {
-                self.dispatch(AppEvent::ReloadHeaderImage);
-            }
+            self.dispatch(AppEvent::ReloadHeaderImage);
         } else if self.state.ui.active_view == ActiveView::Queue {
             self.state.ui.active_view = ActiveView::Library;
-            if self.state.data.tracklist_image_url.is_some() {
-                self.dispatch(AppEvent::ReloadHeaderImage);
-            }
+            self.dispatch(AppEvent::ReloadHeaderImage);
         }
         cx.notify();
     }
@@ -184,20 +177,14 @@ impl EchoApp {
 
     /// Which pane edge, if any, is being dragged.
     pub(crate) fn resizing_edge(&self) -> Option<views::ResizeEdge> {
-        self.panel_resizing.map(|resize| {
-            if resize.right {
-                views::ResizeEdge::RightPanel
-            } else {
-                views::ResizeEdge::Sidebar
-            }
-        })
+        self.panel_resizing.map(|resize| resize.edge)
     }
 
     pub(crate) fn begin_sidebar_resize(&mut self, x: Pixels, cx: &mut Context<Self>) {
         self.panel_resizing = Some(PanelResize {
             start_x: x,
             start_width: self.sidebar_width,
-            right: false,
+            edge: views::ResizeEdge::Sidebar,
         });
         cx.notify();
     }
@@ -211,7 +198,7 @@ impl EchoApp {
         self.panel_resizing = Some(PanelResize {
             start_x: x,
             start_width: self.effective_right_panel_width(window),
-            right: true,
+            edge: views::ResizeEdge::RightPanel,
         });
         cx.notify();
     }
@@ -226,7 +213,7 @@ impl EchoApp {
             return;
         };
         let delta = x - resize.start_x;
-        if resize.right {
+        if resize.edge == views::ResizeEdge::RightPanel {
             self.right_panel_width = views::panel_layout::fitted_width(
                 resize.start_width - f32::from(delta),
                 self.width_beside_library(window),
@@ -241,7 +228,7 @@ impl EchoApp {
         if let Some(resize) = self.panel_resizing.take() {
             // Saved on release rather than on every pointer move — a drag is one decision, not
             // a few hundred config writes.
-            if resize.right {
+            if resize.edge == views::ResizeEdge::RightPanel {
                 self.state.ui.library_config.right_panel_width = Some(self.right_panel_width);
             } else {
                 self.state.ui.library_config.sidebar_width = Some(self.sidebar_width);

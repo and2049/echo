@@ -207,3 +207,87 @@ impl DesktopPalette {
         }
     }
 }
+
+/// The theme's base colors as the desktop paints them, each with the fallback the window uses
+/// for a slot left at `Reset`, plus the derived [`DesktopPalette`].
+#[derive(Clone, Copy)]
+pub struct Colors {
+    pub fg: Hsla,
+    pub muted: Hsla,
+    pub accent: Hsla,
+    pub secondary: Hsla,
+    pub error: Hsla,
+    pub background: Hsla,
+    pub surface: Hsla,
+    pub palette: DesktopPalette,
+}
+
+impl Colors {
+    pub fn resolve(theme: &echo_core::theme::ResolvedTheme) -> Self {
+        Self {
+            fg: theme.text.gpui(WINDOW_FG()),
+            muted: theme.text_muted.gpui(WINDOW_FG()),
+            accent: theme.primary.gpui(WINDOW_FG()),
+            secondary: theme.secondary.gpui(WINDOW_FG()),
+            error: theme.error.gpui(WINDOW_FG()),
+            background: theme.background.gpui(WINDOW_BG()),
+            surface: theme.surface.gpui(PANEL_BG()),
+            palette: DesktopPalette::resolve(theme),
+        }
+    }
+}
+
+/// [`Colors`] for a theme, resolved again only when handed a theme of another revision.
+#[derive(Default)]
+pub struct ColorsCache(std::cell::Cell<Option<(u64, Colors)>>);
+
+impl ColorsCache {
+    pub fn get(&self, theme: &echo_core::theme::ResolvedTheme) -> Colors {
+        match self.0.get() {
+            Some((revision, colors)) if revision == theme.revision() => colors,
+            _ => {
+                let colors = Colors::resolve(theme);
+                self.0.set(Some((theme.revision(), colors)));
+                colors
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use echo_core::config::Theme;
+    use echo_core::theme::ResolvedTheme;
+
+    fn resolved(primary: &str) -> ResolvedTheme {
+        ResolvedTheme::from_theme(&Theme {
+            primary: primary.to_string(),
+            ..Theme::default()
+        })
+    }
+
+    #[test]
+    fn colors_cache_follows_the_theme_it_is_handed() {
+        let cache = ColorsCache::default();
+        let red = resolved("#ff0000");
+        let blue = resolved("#0000ff");
+        assert_eq!(cache.get(&red).accent, rgb8(0xff, 0, 0));
+        assert_eq!(cache.get(&blue).accent, rgb8(0, 0, 0xff));
+        assert_eq!(cache.get(&red.clone()).accent, rgb8(0xff, 0, 0));
+    }
+
+    #[test]
+    fn colors_match_the_per_slot_window_fallbacks() {
+        let theme = ResolvedTheme::from_theme(&Theme {
+            text: "reset".to_string(),
+            background: "reset".to_string(),
+            surface: "reset".to_string(),
+            ..Theme::default()
+        });
+        let colors = Colors::resolve(&theme);
+        assert_eq!(colors.fg, WINDOW_FG());
+        assert_eq!(colors.background, WINDOW_BG());
+        assert_eq!(colors.surface, PANEL_BG());
+    }
+}

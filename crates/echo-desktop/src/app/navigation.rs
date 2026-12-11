@@ -26,10 +26,7 @@ impl EchoApp {
         action: echo_core::models::ActionMenuAction,
         cx: &mut Context<Self>,
     ) {
-        if let Some(event) = echo_core::action_menu::run(&mut self.state, ctx, action) {
-            self.dispatch(event);
-        }
-        cx.notify();
+        self.run(cx, |state| echo_core::action_menu::run(state, ctx, action));
     }
 
     /// Backspace: close the topmost overlay if one is open, else hand keyboard focus back to the
@@ -52,10 +49,7 @@ impl EchoApp {
             cx.notify();
             return;
         }
-        if let Some(event) = echo_core::intent::refresh_view(&mut self.state) {
-            self.dispatch(event);
-        }
-        cx.notify();
+        self.run(cx, echo_core::intent::refresh_view);
     }
 
     /// Tab: cycle the tabs of whichever tabbed view is active. The desktop has no Browse
@@ -149,9 +143,7 @@ impl EchoApp {
             return false;
         }
         self.state.clear_pending_artist_page();
-        if self.state.data.tracklist_image_url.is_some() {
-            self.dispatch(AppEvent::ReloadHeaderImage);
-        }
+        self.dispatch(AppEvent::ReloadHeaderImage);
         cx.notify();
         true
     }
@@ -161,9 +153,7 @@ impl EchoApp {
             return false;
         }
         self.state.clear_pending_artist_page();
-        if self.state.data.tracklist_image_url.is_some() {
-            self.dispatch(AppEvent::ReloadHeaderImage);
-        }
+        self.dispatch(AppEvent::ReloadHeaderImage);
         cx.notify();
         true
     }

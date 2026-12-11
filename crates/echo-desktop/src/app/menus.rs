@@ -37,7 +37,6 @@ impl EchoApp {
             MenuAction::EditDetails => {
                 if let echo_core::models::LibraryNode::Playlist { playlist, .. } = &node {
                     echo_core::intent::open_playlist_edit(&mut self.state, &playlist.id);
-                    window.focus(&self.focus_handle, cx);
                 }
             }
             MenuAction::Open => {
@@ -50,17 +49,7 @@ impl EchoApp {
                 self.state.ui.selected_playlist_index = index;
                 echo_core::intent::toggle_pin_selected(&mut self.state);
             }
-            MenuAction::Rename => {
-                let name = match &node {
-                    echo_core::models::LibraryNode::Playlist { playlist, .. } => {
-                        playlist.name.clone()
-                    }
-                    echo_core::models::LibraryNode::Folder(folder) => folder.name.clone(),
-                    echo_core::models::LibraryNode::SpotifyFolder { .. } => return,
-                };
-                self.state.ui.selected_playlist_index = index;
-                self.open_command(&format!("rename {name}"), window, cx);
-            }
+            MenuAction::Rename => return self.rename_node_at(index, window, cx),
             MenuAction::RemoveFromFolder => {
                 if let echo_core::models::LibraryNode::Playlist { playlist, .. } = &node {
                     echo_core::intent::remove_playlist_from_folders(&mut self.state, &playlist.id);
@@ -112,16 +101,16 @@ impl EchoApp {
     }
 
     /// Index of the "Add to playlist" row in the open track menu, if it has one. The flyout
-    /// anchors to it, and the hover/keyboard handlers key off it.
+    /// anchors to it, and the hover/keyboard handlers key off it. The menu's rows begin with
+    /// its context's actions in order (see [`views::track_menu_items`]), so this reads the
+    /// actions alone rather than building every row's label on each pointer move.
     pub(crate) fn track_menu_add_row(&self) -> Option<usize> {
-        views::track_menu_items(self)
+        self.track_menu
+            .as_ref()?
+            .ctx
+            .actions()
             .iter()
-            .position(|(_, item, _)| {
-                matches!(
-                    item,
-                    TrackMenuItem::Action(echo_core::models::ActionMenuAction::AddToPlaylist)
-                )
-            })
+            .position(|action| *action == echo_core::models::ActionMenuAction::AddToPlaylist)
     }
 
     /// Open the flyout. `focus_row` also parks the menu's keyboard selection on the row it
@@ -143,6 +132,13 @@ impl EchoApp {
             }
         }
         cx.notify();
+    }
+
+    /// Whether the add-to-playlist flyout is open beside the track menu.
+    pub(crate) fn submenu_open(&self) -> bool {
+        self.track_menu
+            .as_ref()
+            .is_some_and(|menu| menu.submenu.is_some())
     }
 
     /// Close the flyout but keep the menu itself: what escape, the left arrow and a hover that
@@ -168,12 +164,9 @@ impl EchoApp {
             return;
         };
         self.state.ui.operation_register = vec![menu.ctx.track_id];
-        if let Some(event) =
-            echo_core::action_menu::commit_filtered_playlist_add(&mut self.state, index)
-        {
-            self.dispatch(event);
-        }
-        cx.notify();
+        self.run(cx, |state| {
+            echo_core::action_menu::commit_filtered_playlist_add(state, index)
+        });
     }
 
     /// A pointer move over track-menu row `ix`. Hovering the "Add to playlist" row opens the
@@ -187,12 +180,7 @@ impl EchoApp {
         cx: &mut Context<Self>,
     ) {
         if self.track_menu_add_row() != Some(ix) {
-            if self
-                .track_menu
-                .as_ref()
-                .is_some_and(|menu| menu.submenu.is_some())
-                && !self.pointer_aims_at_submenu(position)
-            {
+            if self.submenu_open() && !self.pointer_aims_at_submenu(position) {
                 self.close_playlist_submenu(cx);
             }
             return;
@@ -350,12 +338,11 @@ impl EchoApp {
         };
 
         if let Some((id, name)) = album_id {
-            let language = self.state.ui.library_config.language.clone();
-            self.state.ui.status_message = Some(
-                echo_core::i18n::t("messages.saved_to_library", &language).replace("{}", &name),
-            );
-            self.state.ui.status_message_expiry =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+            let message = self
+                .state
+                .t("messages.saved_to_library")
+                .replace("{}", &name);
+            self.state.set_status(message, 3);
             self.dispatch(AppEvent::SaveAlbums(vec![id]));
         } else {
             self.state.ui.playlist_add_modal_open = true;

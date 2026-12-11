@@ -142,7 +142,6 @@
     "devices_title": "Connect to a device",
     "devices_none": "No devices found — is Spotify open anywhere?",
     "playlist_add_title": "Add to playlist",
-    "playlist_add_none": "No playlists you can edit",
     "sort": {
       "original": "Original order",
       "title": "Title",
@@ -273,7 +272,6 @@
       "client_id": "Client ID",
       "client_secret": "Client Secret",
       "save": "Save & Connect",
-      "waiting": "Waiting for Spotify credentials…",
       "authenticating": "Authenticating with Spotify… complete the login in your browser"
     },
     "menu": {

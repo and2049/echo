@@ -3,12 +3,14 @@ use super::*;
 /// Confirm dialog for whichever destructive prompt is staged, resolved through
 /// `intent::confirm_prompt`/`cancel_prompt`.
 pub fn prompt_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement {
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let surface = theme.surface.gpui(crate::theme::PANEL_BG());
-    let danger_color = theme.error.gpui(WINDOW_FG());
+    let colors = app.colors();
+    let Colors {
+        palette,
+        fg,
+        muted,
+        error: danger_color,
+        ..
+    } = colors;
 
     let ui = &app.state.ui;
     let delete_label = tr(&app.state, "desktop.prompt.delete");
@@ -103,105 +105,76 @@ pub fn prompt_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEl
             .child(label)
     };
 
-    div()
-        .id("prompt-backdrop")
-        .absolute()
-        .inset_0()
-        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(cx.listener(|this: &mut EchoApp, _event, _window, cx| {
-            echo_core::intent::cancel_prompt(&mut this.state);
-            cx.notify();
-        }))
-        .child(
-            div()
-                .id("prompt-panel")
-                .w(px(380.0))
-                .rounded_lg()
-                .border_1()
-                .border_color(palette.menu_border)
-                .bg(surface)
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .on_click(cx.listener(|_this, _event, _window, cx| cx.stop_propagation()))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(fg)
-                        .child(SharedString::from(message)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            button(
-                                "prompt-cancel",
-                                tr(&app.state, "desktop.prompt.cancel"),
-                                muted,
-                                palette.menu_border,
-                                palette.menu_hover,
-                            )
-                            .on_click(cx.listener(
-                                |this: &mut EchoApp, _event, _window, cx| {
-                                    echo_core::intent::cancel_prompt(&mut this.state);
-                                    cx.notify();
-                                },
-                            )),
+    modal_backdrop("prompt-backdrop", true, cx, |this| {
+        echo_core::intent::cancel_prompt(&mut this.state)
+    })
+    .child(
+        modal_panel("prompt-panel", 380.0, colors)
+            .p_4()
+            .gap_3()
+            .on_click(cx.listener(|_this, _event, _window, cx| cx.stop_propagation()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(fg)
+                    .child(SharedString::from(message)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        button(
+                            "prompt-cancel",
+                            tr(&app.state, "desktop.prompt.cancel"),
+                            muted,
+                            palette.menu_border,
+                            palette.menu_hover,
                         )
-                        .when(
-                            ui.duplicate_prompt.as_ref().is_some_and(|p| {
-                                p.tracks.iter().any(|t| !p.duplicates.contains(&t.id))
-                            }),
-                            |el| {
-                                el.child(
-                                    button(
-                                        "duplicate-skip",
-                                        tr(&app.state, "desktop.skip_duplicates"),
-                                        fg,
-                                        palette.menu_border,
-                                        palette.menu_hover,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this: &mut EchoApp, _, _, cx| {
-                                            if let Some(event) =
-                                                echo_core::intent::confirm_duplicate_skip(
-                                                    &mut this.state,
-                                                )
-                                            {
-                                                this.dispatch(event);
-                                            }
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
+                        .on_click(cx.listener(
+                            |this: &mut EchoApp, _event, _window, cx| {
+                                echo_core::intent::cancel_prompt(&mut this.state);
+                                cx.notify();
                             },
-                        )
-                        .child(
-                            button(
-                                "prompt-confirm",
-                                confirm_label,
-                                danger_color,
-                                palette.danger_border,
-                                palette.danger_wash,
+                        )),
+                    )
+                    .when(
+                        ui.duplicate_prompt.as_ref().is_some_and(|p| {
+                            p.tracks.iter().any(|t| !p.duplicates.contains(&t.id))
+                        }),
+                        |el| {
+                            el.child(
+                                button(
+                                    "duplicate-skip",
+                                    tr(&app.state, "desktop.skip_duplicates"),
+                                    fg,
+                                    palette.menu_border,
+                                    palette.menu_hover,
+                                )
+                                .on_click(cx.listener(
+                                    |this: &mut EchoApp, _, _, cx| {
+                                        this.run(cx, echo_core::intent::confirm_duplicate_skip);
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(
-                                |this: &mut EchoApp, _event, _window, cx| {
-                                    if let Some(event) =
-                                        echo_core::intent::confirm_prompt(&mut this.state)
-                                    {
-                                        this.dispatch(event);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                ),
-        )
+                        },
+                    )
+                    .child(
+                        button(
+                            "prompt-confirm",
+                            confirm_label,
+                            danger_color,
+                            palette.danger_border,
+                            palette.danger_wash,
+                        )
+                        .on_click(cx.listener(
+                            |this: &mut EchoApp, _event, _window, cx| {
+                                this.run(cx, echo_core::intent::confirm_prompt);
+                            },
+                        )),
+                    ),
+            ),
+    )
 }

@@ -64,16 +64,10 @@ impl Node {
 }
 
 pub fn paint(palette: &CoverPalette, base: Rgb, tone: Tone, phase: f32) -> Raster {
-    let (lo, hi) = tone.shape_luminance();
     let nodes: Vec<((f32, f32), Rgb)> = NODES
         .iter()
-        .enumerate()
-        .map(|(ix, node)| {
-            (
-                node.position(phase),
-                palette.color(ix).with_luminance_in(lo, hi),
-            )
-        })
+        .zip(palette.shapes(tone, NODES.len()))
+        .map(|(node, color)| (node.position(phase), color))
         .collect();
     let ambient = 1.0 / (AMBIENT_DISTANCE * AMBIENT_DISTANCE + SOFTNESS);
     let mut raster = Raster::new(SIZE.0, SIZE.1, base);

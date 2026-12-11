@@ -8,10 +8,12 @@
 //! through to the owner's `on_key_down`, so each owner decides what submitting means.
 
 mod buffer;
+mod drawn;
 
 use std::ops::Range;
 
 use buffer::TextBuffer;
+use drawn::{Drawn, TextDisplay};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, GlobalElementId, Hsla, KeyBinding,
@@ -92,6 +94,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
             KeyBinding::new("cmd-c", Copy, ctx),
             KeyBinding::new("cmd-x", Cut, ctx),
             KeyBinding::new("cmd-v", Paste, ctx),
+            KeyBinding::new("ctrl-v", Paste, ctx),
             KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, ctx),
         ]);
     } else {
@@ -109,17 +112,42 @@ pub(crate) fn bind_keys(cx: &mut App) {
     }
 }
 
-/// What a field does to text before it goes in, typed or pasted.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What a field does to text before it goes in. Every filter leaves the text without line
+/// breaks, since a field is one line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InputFilter {
     /// Line breaks are dropped, so a copied line cannot smuggle one into a query.
     DropNewlines,
+    /// Line breaks become spaces, so a pasted paragraph reads as one line.
+    NewlinesToSpaces,
+    /// Pasted text loses all whitespace, as a credential copied with a stray space or a
+    /// wrapped line should; typed text only loses line breaks.
+    StripPastedWhitespace,
+    /// Pasted text is also trimmed, as a path copied with a trailing newline or a stray space
+    /// should be; a space typed inside a folder name stays.
+    TrimPasted,
+}
+
+/// Where inserted text came from. Input-method commits and compositions count as typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Typed,
+    Pasted,
 }
 
 impl InputFilter {
-    fn apply(self, text: &str) -> String {
-        match self {
-            Self::DropNewlines => text.chars().filter(|c| *c != '\r' && *c != '\n').collect(),
+    fn apply(self, text: &str, origin: Origin) -> String {
+        let drop_newlines =
+            |text: &str| text.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+        match (self, origin) {
+            (Self::NewlinesToSpaces, _) => text.replace(['\r', '\n'], " "),
+            (Self::StripPastedWhitespace, Origin::Pasted) => {
+                text.chars().filter(|c| !c.is_whitespace()).collect()
+            }
+            (Self::TrimPasted, Origin::Pasted) => drop_newlines(text.trim()),
+            (Self::DropNewlines | Self::TrimPasted | Self::StripPastedWhitespace, _) => {
+                drop_newlines(text)
+            }
         }
     }
 }
@@ -135,6 +163,8 @@ pub(crate) struct TextFieldColors {
 pub(crate) enum TextFieldEvent {
     /// The text changed, by typing, pasting, deleting or a composition update.
     Changed,
+    /// A delete key found nothing to delete, as backspace does at the start of the text.
+    NothingDeleted,
 }
 
 /// Whether a mouse drag is extending the selection.
@@ -148,6 +178,7 @@ pub(crate) struct TextField {
     buffer: TextBuffer,
     focus_handle: FocusHandle,
     filter: InputFilter,
+    display: TextDisplay,
     placeholder: SharedString,
     colors: TextFieldColors,
     pointer: Pointer,
@@ -167,6 +198,7 @@ impl TextField {
             buffer: TextBuffer::default(),
             focus_handle,
             filter,
+            display: TextDisplay::Plain,
             placeholder: SharedString::default(),
             colors: TextFieldColors {
                 placeholder: gpui::transparent_black(),
@@ -180,8 +212,34 @@ impl TextField {
         }
     }
 
+    /// Draws one bullet per grapheme, like a password field. Copy and cut do nothing, word
+    /// motions and double-click take the whole text, and the input method sees only bullets.
+    pub(crate) fn masked(mut self) -> Self {
+        self.display = TextDisplay::Masked;
+        self
+    }
+
     pub(crate) fn text(&self) -> &str {
         self.buffer.text()
+    }
+
+    fn drawn(&self) -> Drawn<'_> {
+        Drawn::new(self.buffer.text(), self.display)
+    }
+
+    /// Word boundaries would reveal the shape of a masked text, so there a word is all of it.
+    fn prev_word(&self) -> usize {
+        match self.display {
+            TextDisplay::Plain => self.buffer.prev_word(self.buffer.cursor()),
+            TextDisplay::Masked => 0,
+        }
+    }
+
+    fn next_word(&self) -> usize {
+        match self.display {
+            TextDisplay::Plain => self.buffer.next_word(self.buffer.cursor()),
+            TextDisplay::Masked => self.buffer.text().len(),
+        }
     }
 
     /// Whether an input method is mid-composition; owners leave Enter to it then.
@@ -193,6 +251,21 @@ impl TextField {
     /// the change and redraws itself, and with it the field.
     pub(crate) fn set_text(&mut self, text: &str) {
         self.buffer.set_text(text);
+    }
+
+    /// [`Self::set_text`] unless the field already reads `text`, for a field mirroring text
+    /// owned elsewhere: called each render, it keeps the caret and selection while the two
+    /// agree and takes the owner's text when the owner rewrote it.
+    pub(crate) fn show_text(&mut self, text: &str) {
+        self.buffer.follow_text(text);
+    }
+
+    pub(crate) fn is_focused(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+    }
+
+    pub(crate) fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
     }
 
     /// Theme- and language-dependent settings, refreshed by the owner each render.
@@ -209,6 +282,8 @@ impl TextField {
     fn delete_to(&mut self, to: usize, cx: &mut Context<Self>) {
         if self.buffer.delete_to(to) {
             self.edited(cx);
+        } else {
+            cx.emit(TextFieldEvent::NothingDeleted);
         }
     }
 
@@ -231,11 +306,11 @@ impl TextField {
     }
 
     fn delete_word_left(&mut self, _: &DeleteWordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.delete_to(self.buffer.prev_word(self.buffer.cursor()), cx);
+        self.delete_to(self.prev_word(), cx);
     }
 
     fn delete_word_right(&mut self, _: &DeleteWordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.delete_to(self.buffer.next_word(self.buffer.cursor()), cx);
+        self.delete_to(self.next_word(), cx);
     }
 
     fn delete_to_line_start(
@@ -270,19 +345,19 @@ impl TextField {
     }
 
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.buffer.prev_word(self.buffer.cursor()), cx);
+        self.move_to(self.prev_word(), cx);
     }
 
     fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.buffer.next_word(self.buffer.cursor()), cx);
+        self.move_to(self.next_word(), cx);
     }
 
     fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.buffer.prev_word(self.buffer.cursor()), cx);
+        self.select_to(self.prev_word(), cx);
     }
 
     fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.buffer.next_word(self.buffer.cursor()), cx);
+        self.select_to(self.next_word(), cx);
     }
 
     fn line_start(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) {
@@ -313,14 +388,14 @@ impl TextField {
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let selected = self.buffer.selected_text();
-        if !selected.is_empty() {
+        if !selected.is_empty() && self.display == TextDisplay::Plain {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_string()));
         }
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
         let selected = self.buffer.selected_text();
-        if !selected.is_empty() {
+        if !selected.is_empty() && self.display == TextDisplay::Plain {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_string()));
             self.buffer.replace(None, "");
             self.edited(cx);
@@ -329,9 +404,10 @@ impl TextField {
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let text = self.filter.apply(&text);
-            self.buffer.replace(None, &text);
-            self.edited(cx);
+            let text = self.filter.apply(&text, Origin::Pasted);
+            if self.buffer.replace(None, &text) {
+                self.edited(cx);
+            }
         }
     }
 
@@ -355,7 +431,7 @@ impl TextField {
         match event.click_count {
             1 if event.modifiers.shift => self.buffer.select_to(index),
             1 => self.buffer.move_to(index),
-            2 => self.buffer.select_word_at(index),
+            2 if self.display == TextDisplay::Plain => self.buffer.select_word_at(index),
             _ => self.buffer.select_all(),
         }
         self.pointer = Pointer::Selecting;
@@ -379,7 +455,8 @@ impl TextField {
         if self.buffer.text().is_empty() {
             return 0;
         }
-        line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
+        self.drawn()
+            .source_offset(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
     }
 }
 
@@ -391,9 +468,10 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.buffer.range_from_utf16(&range_utf16);
-        actual_range.replace(self.buffer.range_to_utf16(&range));
-        Some(self.buffer.text()[range].to_string())
+        let drawn = self.drawn();
+        let range = drawn.drawn_range_from_utf16(&range_utf16);
+        actual_range.replace(drawn.utf16_at(range.start)..drawn.utf16_at(range.end));
+        Some(drawn.text()[range].to_string())
     }
 
     fn selected_text_range(
@@ -403,7 +481,7 @@ impl EntityInputHandler for TextField {
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: self.buffer.range_to_utf16(&self.buffer.selection()),
+            range: self.drawn().range_to_utf16(&self.buffer.selection()),
             reversed: self.buffer.reversed(),
         })
     }
@@ -411,7 +489,7 @@ impl EntityInputHandler for TextField {
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         self.buffer
             .marked()
-            .map(|range| self.buffer.range_to_utf16(&range))
+            .map(|range| self.drawn().range_to_utf16(&range))
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -426,10 +504,13 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
-        let text = self.filter.apply(text);
-        self.buffer.replace(range, &text);
-        self.edited(cx);
+        let range = range_utf16.map(|range| self.drawn().range_from_utf16(&range));
+        let text = self.filter.apply(text, Origin::Typed);
+        if self.buffer.replace(range, &text) {
+            self.edited(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -440,13 +521,11 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
-        let text = self.filter.apply(text);
+        let range = range_utf16.map(|range| self.drawn().range_from_utf16(&range));
+        let text = self.filter.apply(text, Origin::Typed);
         // The selection the input method reports is in UTF-16 units of the marked text alone.
         let selected = new_selected_range_utf16.map(|selected| {
-            let mut composing = TextBuffer::default();
-            composing.set_text(&text);
-            composing.range_from_utf16(&selected)
+            drawn::byte_offset(&text, selected.start)..drawn::byte_offset(&text, selected.end)
         });
         self.buffer.replace_and_mark(range, &text, selected);
         self.edited(cx);
@@ -460,7 +539,7 @@ impl EntityInputHandler for TextField {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
-        let range = self.buffer.range_from_utf16(&range_utf16);
+        let range = self.drawn().drawn_range_from_utf16(&range_utf16);
         let left = bounds.left() - self.scroll_x;
         Some(Bounds::from_corners(
             point(left + layout.x_for_index(range.start), bounds.top()),
@@ -477,7 +556,7 @@ impl EntityInputHandler for TextField {
         let bounds = self.bounds?;
         let layout = self.layout.as_ref()?;
         let index = layout.index_for_x(point.x - bounds.left() + self.scroll_x)?;
-        Some(self.buffer.text_to_utf16(index))
+        Some(self.drawn().utf16_at(index))
     }
 }
 
@@ -577,14 +656,16 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let field = self.field.read(cx);
         let text = field.buffer.text();
-        let selection = field.buffer.selection();
-        let cursor = field.buffer.cursor();
+        let drawn = field.drawn();
+        let selection = drawn.range(&field.buffer.selection());
+        let cursor = drawn.offset(field.buffer.cursor());
+        let marked = field.buffer.marked().map(|marked| drawn.range(&marked));
         let style = window.text_style();
 
         let (display, color) = if text.is_empty() {
             (field.placeholder.clone(), field.colors.placeholder)
         } else {
-            (SharedString::from(text.to_string()), style.color)
+            (SharedString::from(drawn.text().to_string()), style.color)
         };
         let run = TextRun {
             len: display.len(),
@@ -594,7 +675,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = match field.buffer.marked().filter(|_| !text.is_empty()) {
+        let runs = match marked.filter(|_| !text.is_empty()) {
             Some(marked) => [
                 TextRun {
                     len: marked.start,
@@ -713,5 +794,65 @@ impl Element for TextElement {
             field.bounds = Some(bounds);
             field.scroll_x = scroll_x;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_filter_drops_line_breaks_from_typed_and_pasted_text() {
+        assert_eq!(
+            InputFilter::NewlinesToSpaces.apply("a\r\nb\nc", Origin::Pasted),
+            "a  b c"
+        );
+        assert_eq!(
+            InputFilter::NewlinesToSpaces.apply("周杰伦\n", Origin::Typed),
+            "周杰伦 "
+        );
+        for filter in [InputFilter::DropNewlines, InputFilter::TrimPasted] {
+            for origin in [Origin::Typed, Origin::Pasted] {
+                assert_eq!(
+                    filter.apply("周\r\n杰 伦\n", origin),
+                    "周杰 伦",
+                    "{filter:?}"
+                );
+            }
+        }
+        assert_eq!(
+            InputFilter::StripPastedWhitespace.apply("周\r\n杰 伦\n", Origin::Typed),
+            "周杰 伦"
+        );
+        let filters = [
+            InputFilter::DropNewlines,
+            InputFilter::NewlinesToSpaces,
+            InputFilter::StripPastedWhitespace,
+            InputFilter::TrimPasted,
+        ];
+        for filter in filters {
+            for origin in [Origin::Typed, Origin::Pasted] {
+                assert!(!filter.apply("\ra\r\n\nb\n", origin).contains(['\r', '\n']));
+            }
+        }
+    }
+
+    #[test]
+    fn trim_pasted_trims_a_paste_but_keeps_typed_and_composed_spaces() {
+        let filter = InputFilter::TrimPasted;
+        assert_eq!(filter.apply("  ~/My Music\n", Origin::Pasted), "~/My Music");
+        assert_eq!(filter.apply(" ", Origin::Typed), " ");
+        assert_eq!(filter.apply("音乐 ", Origin::Typed), "音乐 ");
+    }
+
+    #[test]
+    fn strip_pasted_whitespace_cleans_a_pasted_credential_but_not_typed_text() {
+        let filter = InputFilter::StripPastedWhitespace;
+        assert_eq!(
+            filter.apply(" 3f9a\t 0b\u{a0}c1\r\n", Origin::Pasted),
+            "3f9a0bc1"
+        );
+        assert_eq!(filter.apply("a b", Origin::Typed), "a b");
+        assert_eq!(filter.apply("密 钥", Origin::Typed), "密 钥");
     }
 }

@@ -7,43 +7,6 @@ pub(crate) const PLAYBACK_SIDE_WIDTH: f32 = 240.0;
 /// Fixed so that showing or hiding the lyric line and the visualizer can't move the seek bar.
 pub(crate) const PLAYBACK_ROW_HEIGHT: f32 = 40.0;
 
-/// The playback bar's heart for the playing track: the list rows' liked cell at bar size.
-pub(crate) fn playing_like_button(
-    track_id: String,
-    liked: bool,
-    color: Hsla,
-    dim: Hsla,
-    cx: &mut Context<EchoApp>,
-) -> gpui::Stateful<Div> {
-    div()
-        .id("playing-like")
-        .group("playing-like")
-        .flex_none()
-        .w(px(24.0))
-        .h(px(24.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _event, _window, cx| {
-            if let Some(event) =
-                echo_core::intent::toggle_like_track(&mut this.state, track_id.clone())
-            {
-                this.dispatch(event);
-            }
-            cx.notify();
-        }))
-        .child(
-            svg()
-                .path("icons/heart.svg")
-                .size(px(14.0))
-                .text_color(if liked { color } else { dim })
-                .when(!liked, |el| {
-                    el.group_hover("playing-like", move |style| style.text_color(color))
-                }),
-        )
-}
-
 /// The playing track's title or artist as a link: clicking jumps to the album or artist page
 /// through the same action-menu path the context menu uses. Callers add the text size.
 pub(crate) fn playing_track_link(
@@ -57,9 +20,7 @@ pub(crate) fn playing_track_link(
     div()
         .id(id)
         .text_color(color)
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .overflow_hidden()
+        .truncate()
         .when(has_track, |el| {
             el.cursor_pointer()
                 .hover(|style| style.underline())
@@ -112,21 +73,18 @@ pub(crate) fn format_time(ms: u32) -> String {
 
 impl EchoApp {
     pub(crate) fn render_playback_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = &self.state.ui.active_theme;
-        let palette = DesktopPalette::resolve(theme);
-        let muted = theme.text_muted.gpui(WINDOW_FG());
-        let accent = theme.primary.gpui(WINDOW_FG());
+        let c = self.colors();
         let controls = ControlColors {
-            fg: theme.text.gpui(WINDOW_FG()),
-            muted,
-            accent,
-            hover: palette.wash,
-            track: palette.border,
+            fg: c.fg,
+            muted: c.muted,
+            accent: c.accent,
+            hover: c.palette.wash,
+            track: c.palette.border,
         };
         let lyrics_color = if self.right_panel == Some(RightPanel::Lyrics) {
-            accent
+            c.accent
         } else {
-            muted
+            c.muted
         };
 
         div()
@@ -137,7 +95,7 @@ impl EchoApp {
             .h(px(regions::PLAYBACK_BAR_HEIGHT))
             .px_4()
             .border_t_1()
-            .border_color(palette.border)
+            .border_color(c.palette.border)
             .child(
                 // Top row: song card, condensed lyric line, visualizer. Its contents come and go;
                 // its height doesn't, so nothing here can move the row below.
@@ -159,7 +117,7 @@ impl EchoApp {
                             .justify_end()
                             .gap_3()
                             .children(self.playing_on_pill(controls, cx))
-                            .children(self.visualizer(accent)),
+                            .children(self.visualizer(c.accent)),
                     ),
             )
             .child(
@@ -179,7 +137,7 @@ impl EchoApp {
                                 "lyrics",
                                 "icons/mic.svg",
                                 lyrics_color,
-                                palette.wash,
+                                c.palette.wash,
                                 cx,
                                 |this, cx| this.toggle_lyrics(cx),
                             )),
@@ -195,8 +153,7 @@ impl EchoApp {
         colors: ControlColors,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let theme = &self.state.ui.active_theme;
-        let palette = DesktopPalette::resolve(theme);
+        let c = self.colors();
         let ControlColors { fg, muted, .. } = colors;
         let playback = &self.state.playback;
         let title: SharedString = if playback.playing_track_title.is_empty() {
@@ -206,7 +163,6 @@ impl EchoApp {
         };
         let artist: SharedString = playback.playing_track_artist.clone().into();
         let has_track = playback.playing_track_id.is_some();
-        let secondary = theme.secondary.gpui(WINDOW_FG());
         let liked_button = playback
             .playing_track_id
             .clone()
@@ -215,20 +171,15 @@ impl EchoApp {
             })
             .map(|track_id| {
                 let liked = self.state.data.liked_tracks.contains(&track_id);
-                playing_like_button(track_id, liked, secondary, palette.like_dim, cx)
+                views::like_button("playing-like".into(), track_id, liked, 14.0, false, c, cx)
+                    .w(px(24.0))
+                    .h(px(24.0))
             });
 
         // Keep showing the previous cover while the current one refetches after a pixelate
         // change.
-        let cover = self
-            .state
-            .playback
-            .playing_track_image
-            .as_ref()
-            .or(self.state.playback.previous_track_image.as_ref())
-            .cloned()
-            .and_then(|artwork| self.images.get(&artwork));
-        let drag_colors = views::DragColors::resolve(&self.state.ui.active_theme);
+        let cover = self.playing_cover();
+        let drag_colors = self.colors();
         let drag_payload = echo_core::history::playing_track(&self.state)
             .map(|track| views::single_drag_payload(&track, cover.clone()));
 
@@ -247,23 +198,11 @@ impl EchoApp {
             })
             .child(match cover {
                 Some(image) => views::cover_image(image, 36.0, 6.0).into_any_element(),
-                None => div()
-                    .flex_none()
-                    .w(px(36.0))
-                    .h(px(36.0))
-                    .rounded_md()
-                    .bg(palette.wash)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        svg()
-                            .path("icons/music-note.svg")
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .text_color(muted),
-                    )
-                    .into_any_element(),
+                None => {
+                    let note = ("icons/music-note.svg", 16.0, muted);
+                    views::cover_placeholder(36.0, 6.0, c.palette.wash, Some(note))
+                        .into_any_element()
+                }
             })
             .child(
                 div()
@@ -381,10 +320,8 @@ impl EchoApp {
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .whitespace_nowrap()
+                        .truncate()
                         .max_w_full()
-                        .overflow_hidden()
-                        .text_ellipsis()
                         .child(SharedString::from(label)),
                 )
             })
@@ -432,15 +369,7 @@ impl EchoApp {
                         .size(px(12.0))
                         .text_color(accent),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(accent)
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .child(label),
-                )
+                .child(div().text_xs().text_color(accent).truncate().child(label))
         })
     }
 
@@ -545,41 +474,17 @@ impl EchoApp {
                 |this, cx| this.toggle_mute(cx),
             ))
             .child(
-                div()
-                    .id("volume-bar")
-                    .flex_none()
-                    .w(px(90.0))
-                    .py_2()
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
-                            this.begin_scrub(Scrub::Volume, event.position.x, cx);
-                        }),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(6.0))
-                            .rounded_full()
-                            .bg(track)
-                            .child(
-                                canvas(
-                                    move |bounds, _window, _cx| volume_bounds.set(bounds),
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .size_full(),
-                            )
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(fg)
-                                    .w(gpui::relative(volume_fraction)),
-                            ),
-                    ),
+                slider(
+                    "volume-bar",
+                    Scrub::Volume,
+                    volume_bounds,
+                    volume_fraction,
+                    track,
+                    fg,
+                    cx,
+                )
+                .flex_none()
+                .w(px(90.0)),
             )
             .child(
                 div()
@@ -696,41 +601,63 @@ impl EchoApp {
             .gap_2()
             .child(label(progress_ms))
             .child(
-                div()
-                    .id("seek-bar")
-                    .flex_grow(1.0)
-                    .py_2()
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
-                            this.begin_scrub(Scrub::Seek, event.position.x, cx);
-                        }),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(6.0))
-                            .rounded_full()
-                            .bg(colors.track)
-                            .child(
-                                canvas(
-                                    move |bounds, _window, _cx| seek_bounds.set(bounds),
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .size_full(),
-                            )
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(colors.accent)
-                                    .w(gpui::relative(fraction)),
-                            ),
-                    ),
+                slider(
+                    "seek-bar",
+                    Scrub::Seek,
+                    seek_bounds,
+                    fraction,
+                    colors.track,
+                    colors.accent,
+                    cx,
+                )
+                .flex_grow(1.0),
             )
             .child(label(playback.duration_ms))
     }
+}
+
+/// A bar filled to `fraction` that starts a `scrub` when pressed. The canvas overlay records
+/// the bar's bounds each paint into `bounds`, which the scrub reads positions against.
+fn slider(
+    id: &'static str,
+    scrub: Scrub,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    fraction: f32,
+    track: Hsla,
+    fill: Hsla,
+    cx: &mut Context<EchoApp>,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .py_2()
+        .cursor_pointer()
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                this.begin_scrub(scrub, event.position.x, cx);
+            }),
+        )
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(6.0))
+                .rounded_full()
+                .bg(track)
+                .child(
+                    canvas(
+                        move |painted, _window, _cx| bounds.set(painted),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(fill)
+                        .w(gpui::relative(fraction)),
+                ),
+        )
 }

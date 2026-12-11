@@ -16,10 +16,7 @@ pub fn context_menu(
         .context_menu
         .clone()
         .expect("context_menu rendered without state");
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let surface = theme.surface.gpui(crate::theme::PANEL_BG());
+    let c = app.colors();
     let danger_color = gpui::hsla(0.0, 0.7, 0.6, 1.0);
 
     let mut items: Vec<(SharedString, MenuAction, bool)> = Vec::new();
@@ -116,35 +113,20 @@ pub fn context_menu(
         )
         .child(menu_placement(
             MenuAnchor::Pointer(menu.position),
-            div()
-                .id("context-menu")
+            popup_panel("context-menu", c)
                 .occlude()
                 .w(px(210.0).min(menu_bounds(window).size.width))
                 .max_h(menu_bounds(window).size.height)
-                .rounded_md()
-                .border_1()
-                .border_color(palette.menu_border)
-                .bg(surface)
-                .py_1()
-                .flex()
-                .flex_col()
                 .overflow_y_scroll()
                 // Clicks on the menu itself must not reach the backdrop's close handler.
                 .on_click(cx.listener(|_this, _event, _window, cx| cx.stop_propagation()))
                 .children(items.into_iter().map(|(label, action, danger)| {
                     // Inset and rounded like the list rows: a full-bleed highlight would square
                     // off the panel's rounded corners on the first and last item.
-                    div()
-                        .id(label.clone())
+                    menu_item(label.clone(), false, c)
                         .flex_shrink_0()
                         .mx_1()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .text_sm()
-                        .text_color(if danger { danger_color } else { fg })
-                        .hover(move |style| style.bg(palette.menu_hover))
-                        .cursor_pointer()
+                        .text_color(if danger { danger_color } else { c.fg })
                         .on_click(cx.listener(move |this: &mut EchoApp, _event, window, cx| {
                             this.run_menu_action(action, index, window, cx);
                         }))
@@ -211,11 +193,7 @@ pub fn track_context_menu(
         .submenu
         .map(|choice| playlist_submenu(app, choice, window, cx));
 
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let surface = theme.surface.gpui(crate::theme::PANEL_BG());
+    let c = app.colors();
     let danger_color = gpui::hsla(0.0, 0.7, 0.6, 1.0);
 
     let selected = menu.selected;
@@ -241,19 +219,11 @@ pub fn track_context_menu(
         .child(menu_placement(
             menu.position
                 .map_or(MenuAnchor::Center, MenuAnchor::Pointer),
-            div()
-                .id("track-menu")
+            popup_panel("track-menu", c)
                 .occlude()
                 .track_scroll(&app.track_menu_scroll)
                 .w(px(210.0).min(menu_bounds(window).size.width))
                 .max_h(menu_bounds(window).size.height)
-                .rounded_md()
-                .border_1()
-                .border_color(palette.menu_border)
-                .bg(surface)
-                .py_1()
-                .flex()
-                .flex_col()
                 .overflow_y_scroll()
                 // Clicks on the menu itself must not reach the backdrop's close handler.
                 .on_click(cx.listener(|_this, _event, _window, cx| cx.stop_propagation()))
@@ -269,26 +239,16 @@ pub fn track_context_menu(
                             // selected wash would read as a second cursor.
                             let holds_submenu = is_add && submenu_open && !is_selected;
                             let row_bounds = row_bounds.clone();
-                            div()
-                                .id(label.clone())
+                            menu_item(label.clone(), is_selected, c)
                                 .flex_shrink_0()
                                 .relative()
                                 .mx_1()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
                                 .flex()
                                 .flex_row()
                                 .items_center()
                                 .gap_2()
-                                .text_sm()
-                                .text_color(if danger { danger_color } else { fg })
-                                .when(is_selected, |el| el.bg(palette.menu_selected))
-                                .when(holds_submenu, |el| el.bg(palette.menu_hover))
-                                .when(!is_selected, |el| {
-                                    el.hover(move |style| style.bg(palette.menu_hover))
-                                })
-                                .cursor_pointer()
+                                .text_color(if danger { danger_color } else { c.fg })
+                                .when(holds_submenu, |el| el.bg(c.palette.menu_hover))
                                 // Pointer moves drive the flyout: opening it on the add row, closing it
                                 // on any other row the pointer settles on. See
                                 // [`EchoApp::hover_track_menu_row`].
@@ -324,7 +284,7 @@ pub fn track_context_menu(
                                 .child(div().flex_grow(1.0).child(label))
                                 .when(is_add, |el| {
                                     el.child(
-                                        div().flex_none().text_xs().text_color(muted).child("▸"),
+                                        div().flex_none().text_xs().text_color(c.muted).child("▸"),
                                     )
                                 })
                         }),
@@ -342,58 +302,39 @@ pub(super) fn playlist_submenu(
     window: &Window,
     cx: &mut Context<EchoApp>,
 ) -> AnyElement {
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let surface = theme.surface.gpui(crate::theme::PANEL_BG());
+    let c = app.colors();
 
     let bounds = app.submenu_bounds.clone();
     let local_label = tr(&app.state, "ui.local");
-    let empty_label = tr(&app.state, "desktop.playlist_add_none");
-    let choices: Vec<(SharedString, bool)> =
-        echo_core::action_menu::filtered_playlist_add_choices(&app.state)
-            .into_iter()
-            .map(|(_, playlist)| {
-                (
-                    SharedString::from(playlist.name),
-                    playlist.owner_id == "local",
-                )
-            })
-            .collect();
-
-    let choices: Vec<_> = std::iter::once((tr(&app.state, "desktop.new_playlist"), false))
-        .chain(choices)
-        .collect();
+    let choices = playlist_choices(&app.state);
 
     menu_placement(
         MenuAnchor::Row(app.submenu_row_bounds.clone()),
-        div()
-            .id("track-menu-submenu")
+        popup_panel("track-menu-submenu", c)
             .w(px(SUBMENU_WIDTH).min(menu_bounds(window).size.width))
             .max_h(px(SUBMENU_MAX_H).min(menu_bounds(window).size.height))
-            .rounded_md()
-            .border_1()
-            .border_color(palette.menu_border)
-            .bg(surface)
-            .py_1()
-            .flex()
-            .flex_col()
             // Swallows clicks and wheel events so neither reaches the backdrop or the list behind.
             .occlude()
             .on_click(cx.listener(|_this, _event, _window, cx| cx.stop_propagation()))
-            .when(!app.state.ui.playlist_add_filter.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex_shrink_0()
-                        .px_2()
-                        .py_1()
-                        .text_sm()
-                        .text_color(muted)
-                        .truncate()
-                        .child(app.state.ui.playlist_add_filter.clone()),
-                )
-            })
+            // Type-to-filter. The field stays mounted while the flyout is open, since it holds
+            // the keyboard, and takes no room until something is typed.
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .key_context(crate::SEARCH_CONTEXT)
+                    .on_key_down(cx.listener(EchoApp::handle_playlist_filter_key))
+                    .text_sm()
+                    .text_color(c.muted)
+                    .overflow_hidden()
+                    .map(|el| {
+                        if app.state.ui.playlist_add_filter.is_empty() {
+                            el.h_0()
+                        } else {
+                            el.px_2().py_1()
+                        }
+                    })
+                    .child(app.playlist_fields.filter.clone()),
+            )
             .child(
                 canvas(
                     move |painted, _window, _cx| bounds.set(painted),
@@ -402,16 +343,7 @@ pub(super) fn playlist_submenu(
                 .absolute()
                 .size_full(),
             )
-            .child(if choices.is_empty() {
-                div()
-                    .mx_1()
-                    .px_2()
-                    .py_1()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(empty_label)
-                    .into_any_element()
-            } else {
+            .child(
                 div()
                     .id("track-menu-submenu-list")
                     .flex()
@@ -421,51 +353,105 @@ pub(super) fn playlist_submenu(
                     .overflow_y_scroll()
                     .track_scroll(&app.submenu_scroll)
                     .children(choices.into_iter().enumerate().map(|(ix, (name, local))| {
-                        let is_selected = ix == choice;
-                        let local_label = local_label.clone();
-                        div()
-                            .id(ix)
+                        playlist_choice_row(ix, name, local, ix == choice, &local_label, c)
                             .flex_shrink_0()
                             .mx_1()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .text_sm()
-                            .when(is_selected, |el| el.bg(palette.menu_selected))
-                            .when(!is_selected, |el| {
-                                el.hover(move |style| style.bg(palette.menu_hover))
-                            })
-                            .cursor_pointer()
                             .on_click(cx.listener(
                                 move |this: &mut EchoApp, _event, _window, cx| {
                                     this.commit_playlist_submenu(ix, cx);
                                 },
                             ))
-                            .child(
-                                div()
-                                    .flex_grow(1.0)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .text_color(fg)
-                                    .child(name),
-                            )
-                            .when(local, |el| {
-                                el.child(
-                                    div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(local_label),
-                                )
-                            })
-                    }))
-                    .into_any_element()
-            }),
+                    })),
+            ),
     )
     .into_any_element()
+}
+
+/// The add-to-playlist choices, a new playlist first, as `(name, is_local)`.
+pub(super) fn playlist_choices(state: &echo_core::app::AppState) -> Vec<(SharedString, bool)> {
+    let choices = echo_core::action_menu::filtered_playlist_add_choices(state)
+        .into_iter()
+        .map(|(_, playlist)| (playlist.name.into(), playlist.owner_id == "local"));
+    std::iter::once((tr(state, "desktop.new_playlist"), false))
+        .chain(choices)
+        .collect()
+}
+
+/// One add-to-playlist choice, in the modal and the track menu's flyout alike.
+pub(super) fn playlist_choice_row(
+    ix: usize,
+    name: SharedString,
+    local: bool,
+    selected: bool,
+    local_label: &SharedString,
+    c: Colors,
+) -> Stateful<Div> {
+    menu_item(ix, selected, c)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(fill_text(c.fg, name))
+        .when(local, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(c.muted)
+                    .child(local_label.clone()),
+            )
+        })
+}
+
+/// The bordered panel every popup menu is drawn in.
+pub(super) fn popup_panel(id: &'static str, c: Colors) -> Stateful<Div> {
+    div()
+        .id(id)
+        .rounded_md()
+        .border_1()
+        .border_color(c.palette.menu_border)
+        .bg(c.surface)
+        .py_1()
+        .flex()
+        .flex_col()
+}
+
+/// A clickable row in a menu or picker: washed while `selected`, hover-tinted otherwise.
+pub(super) fn menu_item(
+    id: impl Into<gpui::ElementId>,
+    selected: bool,
+    c: Colors,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .text_sm()
+        .cursor_pointer()
+        .when(selected, |el| el.bg(c.palette.menu_selected))
+        .when(!selected, |el| {
+            el.hover(move |style| style.bg(c.palette.menu_hover))
+        })
+}
+
+impl EchoApp {
+    /// Opens the track menu at `position` for `ctx`, or for the selection when `None`.
+    pub(crate) fn open_track_menu(
+        &mut self,
+        ctx: Option<ActionMenuContext>,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        if let Some(ctx) = ctx.or_else(|| self.action_target()) {
+            self.track_menu = Some(crate::TrackMenuState {
+                ctx,
+                position: Some(position),
+                selected: 0,
+                submenu: None,
+            });
+        }
+        cx.notify();
+    }
 }

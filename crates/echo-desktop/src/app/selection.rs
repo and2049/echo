@@ -74,6 +74,37 @@ impl EchoApp {
         }
     }
 
+    /// The cursor of whatever [`Self::list_len`] counts, in the same order of precedence. The
+    /// flyout's cursor is its `submenu` while it is open. Ignores `playlist_edit`, whose list is
+    /// empty, so callers check it first.
+    fn cursor(&mut self) -> &mut usize {
+        let ui = &mut self.state.ui;
+        if let Some((_, selected)) = self.page_menu.as_mut() {
+            selected
+        } else if ui.playlist_add_modal_open {
+            &mut ui.selected_playlist_modal_index
+        } else if ui.device_modal_open {
+            &mut ui.selected_device_index
+        } else if self.theme_modal_open {
+            &mut self.theme_modal_index
+        } else if let Some(menu) = self.track_menu.as_mut() {
+            menu.submenu.as_mut().unwrap_or(&mut menu.selected)
+        } else if self.sort_menu_open {
+            &mut self.sort_menu_index
+        } else {
+            match ui.active_view {
+                ActiveView::Home => &mut ui.selected_home_index,
+                ActiveView::TrackList => &mut ui.selected_track_index,
+                ActiveView::Queue => &mut ui.selected_queue_index,
+                ActiveView::SearchResults => &mut ui.selected_search_index,
+                ActiveView::ArtistList => &mut ui.selected_artist_index,
+                ActiveView::ArtistPage => &mut ui.artist_page_album_index,
+                ActiveView::WhatsNew => &mut ui.selected_whats_new_index,
+                _ => &mut ui.selected_playlist_index,
+            }
+        }
+    }
+
     /// Switches the discography chip and lands the cursor on the first album row, past the
     /// Popular rows the combined index space puts first.
     pub(crate) fn set_discography_filter(&mut self, filter: echo_core::models::DiscographyFilter) {
@@ -112,29 +143,22 @@ impl EchoApp {
         // the second `d` can't delete something the user never pointed at.
         self.state.ui.pending_d_press = false;
         echo_core::intent::clear_picks(&mut self.state);
+        *self.cursor() = index;
         if self.state.ui.playlist_add_modal_open {
-            self.state.ui.selected_playlist_modal_index = index;
             self.playlist_modal_scroll.scroll_to_item(index);
         } else if self.state.ui.device_modal_open {
-            self.state.ui.selected_device_index = index;
             self.device_modal_scroll.scroll_to_item(index);
         } else if self.theme_modal_open {
-            self.theme_modal_index = index;
             self.theme_modal_scroll.scroll_to_item(index);
-        } else if let Some(menu) = self.track_menu.as_mut() {
+        } else if let Some(menu) = self.track_menu.as_ref() {
             if menu.submenu.is_some() {
-                menu.submenu = Some(index);
                 self.submenu_scroll.scroll_to_item(index);
             } else {
-                menu.selected = index;
                 self.track_menu_scroll.scroll_to_item(index);
             }
-        } else if self.sort_menu_open {
-            self.sort_menu_index = index;
-        } else {
+        } else if !self.sort_menu_open {
             match self.state.ui.active_view {
                 ActiveView::Home => {
-                    self.state.ui.selected_home_index = index;
                     let shelves = echo_core::home::home_shelves(&self.state);
                     let mut start = 0;
                     for shelf in &shelves {
@@ -150,13 +174,10 @@ impl EchoApp {
                         start += shelf.items.len();
                     }
                 }
-                ActiveView::TrackList => {
-                    self.state.ui.selected_track_index = index;
-                    self.tracks_scroll
-                        .scroll_to_item(index, ScrollStrategy::Nearest);
-                }
+                ActiveView::TrackList => self
+                    .tracks_scroll
+                    .scroll_to_item(index, ScrollStrategy::Nearest),
                 ActiveView::Queue => {
-                    self.state.ui.selected_queue_index = index;
                     let row = match self.state.ui.queue_tab {
                         echo_core::app::QueueTab::Queue => {
                             self.state.queue_row_of(index).unwrap_or(index)
@@ -167,7 +188,6 @@ impl EchoApp {
                         .scroll_to_item(row, ScrollStrategy::Nearest);
                 }
                 ActiveView::SearchResults => {
-                    self.state.ui.selected_search_index = index;
                     if self.state.ui.active_search_tab == SearchTab::All {
                         if let Some((section, horizontal)) = self.search_all_positions.get(index) {
                             self.search_all_scroll.scroll_to_item(*section);
@@ -182,18 +202,13 @@ impl EchoApp {
                             .scroll_to_item(index, ScrollStrategy::Nearest);
                     }
                 }
-                ActiveView::ArtistList => {
-                    self.state.ui.selected_artist_index = index;
-                    self.artist_list_scroll
-                        .scroll_to_item(index, ScrollStrategy::Nearest);
-                }
-                ActiveView::WhatsNew => {
-                    self.state.ui.selected_whats_new_index = index;
-                    self.whats_new_scroll
-                        .scroll_to_item(index, ScrollStrategy::Nearest);
-                }
+                ActiveView::ArtistList => self
+                    .artist_list_scroll
+                    .scroll_to_item(index, ScrollStrategy::Nearest),
+                ActiveView::WhatsNew => self
+                    .whats_new_scroll
+                    .scroll_to_item(index, ScrollStrategy::Nearest),
                 ActiveView::ArtistPage => {
-                    self.state.ui.artist_page_album_index = index;
                     // The combined index spans two lists; scroll whichever owns the row.
                     let top_len = self.artist_page_top_len();
                     if index < top_len {
@@ -204,11 +219,9 @@ impl EchoApp {
                             .scroll_to_item(index - top_len, ScrollStrategy::Nearest);
                     }
                 }
-                _ => {
-                    self.state.ui.selected_playlist_index = index;
-                    self.library_scroll
-                        .scroll_to_item(index, ScrollStrategy::Nearest);
-                }
+                _ => self
+                    .library_scroll
+                    .scroll_to_item(index, ScrollStrategy::Nearest),
             }
         }
         cx.notify();
@@ -219,30 +232,7 @@ impl EchoApp {
         if len == 0 {
             return;
         }
-        let current = if let Some((_, selected)) = self.page_menu {
-            selected
-        } else if self.state.ui.playlist_add_modal_open {
-            self.state.ui.selected_playlist_modal_index
-        } else if self.state.ui.device_modal_open {
-            self.state.ui.selected_device_index
-        } else if self.theme_modal_open {
-            self.theme_modal_index
-        } else if let Some(menu) = self.track_menu.as_ref() {
-            menu.submenu.unwrap_or(menu.selected)
-        } else if self.sort_menu_open {
-            self.sort_menu_index
-        } else {
-            match self.state.ui.active_view {
-                ActiveView::Home => self.state.ui.selected_home_index,
-                ActiveView::TrackList => self.state.ui.selected_track_index,
-                ActiveView::Queue => self.state.ui.selected_queue_index,
-                ActiveView::SearchResults => self.state.ui.selected_search_index,
-                ActiveView::ArtistList => self.state.ui.selected_artist_index,
-                ActiveView::ArtistPage => self.state.ui.artist_page_album_index,
-                ActiveView::WhatsNew => self.state.ui.selected_whats_new_index,
-                _ => self.state.ui.selected_playlist_index,
-            }
-        };
+        let current = *self.cursor();
         self.set_selection(current.saturating_add_signed(delta).min(len - 1), cx);
     }
 
@@ -256,10 +246,7 @@ impl EchoApp {
             self.activate_selection(cx);
             return;
         }
-        if let Some(event) = echo_core::intent::toggle_like_selected(&mut self.state) {
-            self.dispatch(event);
-        }
-        cx.notify();
+        self.run(cx, echo_core::intent::toggle_like_selected);
     }
 
     /// `shift-j`/`shift-k`: move the selected track within an owned playlist. The intent
@@ -276,13 +263,6 @@ impl EchoApp {
                 .scroll_to_item(self.state.ui.selected_track_index, ScrollStrategy::Nearest);
         }
         cx.notify();
-    }
-
-    pub(crate) fn select_last(&mut self, cx: &mut Context<Self>) {
-        let len = self.list_len();
-        if len > 0 {
-            self.set_selection(len - 1, cx);
-        }
     }
 
     /// Accept an open confirm prompt, mirroring the Confirm button in `views::prompt_modal`.
@@ -320,16 +300,13 @@ impl EchoApp {
             return;
         }
         self.pending_count = None;
+        let index = *self.cursor();
         let event = if self.state.ui.playlist_add_modal_open {
-            let index = self.state.ui.selected_playlist_modal_index;
             echo_core::action_menu::commit_filtered_playlist_add(&mut self.state, index)
         } else if self.state.ui.device_modal_open {
-            let index = self.state.ui.selected_device_index;
             echo_core::intent::transfer_to_device(&mut self.state, index)
         } else if self.theme_modal_open {
-            if let Some(row) =
-                views::theme_rows(&self.state, self.theme_modal_tab).get(self.theme_modal_index)
-            {
+            if let Some(row) = views::theme_rows(&self.state, self.theme_modal_tab).get(index) {
                 echo_core::intent::apply_theme(&mut self.state, &row.name);
             }
             self.theme_modal_open = false;
@@ -351,7 +328,7 @@ impl EchoApp {
             }
             None
         } else if self.sort_menu_open {
-            if let Some((_, arg)) = views::SORT_OPTIONS.get(self.sort_menu_index) {
+            if let Some((_, arg, _)) = views::SORT_OPTIONS.get(index) {
                 self.apply_sort(arg, cx);
             }
             None
@@ -361,49 +338,31 @@ impl EchoApp {
                     let item = echo_core::home::home_shelves(&self.state)
                         .into_iter()
                         .flat_map(|shelf| shelf.items)
-                        .nth(self.state.ui.selected_home_index);
+                        .nth(index);
                     item.and_then(|item| echo_core::intent::open_home_item(&mut self.state, item))
                 }
-                ActiveView::TrackList => {
-                    let index = self.state.ui.selected_track_index;
-                    echo_core::intent::play_track_at(&mut self.state, index)
-                }
-                ActiveView::Queue => {
-                    let index = self.state.ui.selected_queue_index;
-                    echo_core::intent::play_queue_track_at(&mut self.state, index)
-                }
+                ActiveView::TrackList => echo_core::intent::play_track_at(&mut self.state, index),
+                ActiveView::Queue => echo_core::intent::play_queue_track_at(&mut self.state, index),
                 ActiveView::SearchResults => {
-                    let index = self.state.ui.selected_search_index;
                     echo_core::intent::activate_search_result(&mut self.state, index)
                 }
-                ActiveView::ArtistList => {
-                    let index = self.state.ui.selected_artist_index;
-                    echo_core::intent::open_artist_at(&mut self.state, index)
-                }
+                ActiveView::ArtistList => echo_core::intent::open_artist_at(&mut self.state, index),
                 ActiveView::ArtistPage => {
-                    let index = self.state.ui.artist_page_album_index;
                     echo_core::intent::activate_artist_page_row(&mut self.state, index)
                 }
                 ActiveView::WhatsNew => {
-                    let index = self.state.ui.selected_whats_new_index;
                     echo_core::intent::open_whats_new_album(&mut self.state, index)
                 }
-                _ => {
-                    let index = self.state.ui.selected_playlist_index;
-                    match self.state.ui.active_library_tab {
-                        LibraryTab::Albums => echo_core::intent::open_album(&mut self.state, index),
-                        LibraryTab::Artists => {
-                            echo_core::intent::open_followed_artist(&mut self.state, index)
-                        }
-                        _ => echo_core::intent::open_library_entry(&mut self.state, index),
+                _ => match self.state.ui.active_library_tab {
+                    LibraryTab::Albums => echo_core::intent::open_album(&mut self.state, index),
+                    LibraryTab::Artists => {
+                        echo_core::intent::open_followed_artist(&mut self.state, index)
                     }
-                }
+                    _ => echo_core::intent::open_library_entry(&mut self.state, index),
+                },
             }
         };
-        if let Some(event) = event {
-            self.dispatch(event);
-        }
-        cx.notify();
+        self.run(cx, |_| event);
     }
 
     /// Whether a visual-mode range is being built.

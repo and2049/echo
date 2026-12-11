@@ -12,7 +12,7 @@
 use echo_core::app::{ActiveView, AppMode, LibraryTab, QueueRow, QueueTab, SearchTab};
 use echo_core::config::RightPanel;
 use echo_core::models::{ActionMenuAction, ActionMenuContext, LibraryNode};
-use echo_core::thumbnails::{ThumbState, ThumbTier, tier_for_edge};
+use echo_core::thumbnails::{ThumbState, tier_for_edge};
 mod artist;
 mod chrome;
 mod drag;
@@ -52,7 +52,7 @@ pub(crate) use sidebar::*;
 pub(crate) use track_list::*;
 
 use crate::backdrop::{Backdrop, ImmersiveColors};
-use crate::theme::{DesktopPalette, ToGpui, WINDOW_FG};
+use crate::theme::{Colors, DesktopPalette, ToGpui, WINDOW_FG};
 use crate::{ControlColors, EchoApp, MenuAction, TrackMenuItem, UpdateState, format_time};
 
 /// The shape of a selectable list row: the fixed height `uniform_list` measures and the
@@ -152,16 +152,6 @@ fn pill_row(
         .child(build(pill))
 }
 
-/// The start-screen wordmark, shown in the main area while nothing is selected.
-const ECHO_LOGO: [&str; 6] = [
-    "███████╗ ██████╗██╗  ██╗ ██████╗               ██████╗ ███████╗",
-    "██╔════╝██╔════╝██║  ██║██╔═══██╗              ██╔══██╗██╔════╝",
-    "█████╗  ██║     ███████║██║   ██║    █████╗    ██████╔╝███████╗",
-    "██╔══╝  ██║     ██╔══██║██║   ██║    ╚════╝    ██╔══██╗╚════██║",
-    "███████╗╚██████╗██║  ██║╚██████╔╝              ██║  ██║███████║",
-    "╚══════╝ ╚═════╝╚═╝  ╚═╝ ╚═════╝               ╚═╝  ╚═╝╚══════╝",
-];
-
 /// The picked rows of `view`, when it is the one on screen.
 fn picked_in(
     state: &echo_core::app::AppState,
@@ -180,9 +170,7 @@ fn is_pick_click(event: &gpui::ClickEvent) -> bool {
 }
 
 fn nav_button_cluster(app: &EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement {
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let muted = theme.text_muted.gpui(WINDOW_FG());
+    let Colors { palette, muted, .. } = app.colors();
     let can_back = !app.state.ui.view_history.is_empty();
     let can_forward = !app.state.ui.forward_history.is_empty();
 
@@ -268,17 +256,11 @@ pub fn main_area(
         }
     };
 
-    let palette = DesktopPalette::resolve(&app.state.ui.active_theme);
-    let background = app
-        .state
-        .ui
-        .active_theme
-        .background
-        .gpui(crate::theme::WINDOW_BG());
+    let c = app.colors();
     let body = if app.sidebar_collapsed {
         body
     } else {
-        rounded_content_frame(body, background, palette.border).into_any_element()
+        rounded_content_frame(body, c.background, c.palette.border).into_any_element()
     };
 
     div()
@@ -291,15 +273,15 @@ pub fn main_area(
         .child(body)
 }
 
-/// Join the library edge to the search header with an inner top-left corner. GPUI's
-/// overflow mask is rectangular, so paint the corner cutout after the scrolling content.
-/// The border belongs to this frame, not the sidebar/header, avoiding a square junction.
 /// A thin rule between a fixed block and the list scrolling under it, so rows passing beneath
 /// the block read as scrolled off rather than cut off.
 fn section_rule(color: Hsla) -> Div {
     div().flex_none().w_full().h(px(1.0)).bg(color)
 }
 
+/// Join the library edge to the search header with an inner top-left corner. GPUI's
+/// overflow mask is rectangular, so paint the corner cutout after the scrolling content.
+/// The border belongs to this frame, not the sidebar/header, avoiding a square junction.
 fn rounded_content_frame(body: AnyElement, background: Hsla, border: Hsla) -> impl IntoElement {
     div()
         .relative()
@@ -355,6 +337,15 @@ fn rounded_content_frame(body: AnyElement, background: Hsla, border: Hsla) -> im
         )
 }
 
+/// How every text field paints its placeholder, caret and selection in the current theme.
+pub(crate) fn text_field_colors(c: &crate::theme::Colors) -> crate::text_field::TextFieldColors {
+    crate::text_field::TextFieldColors {
+        placeholder: c.muted,
+        caret: c.fg,
+        selection: c.accent.opacity(0.3),
+    }
+}
+
 /// The global search box: a [`crate::text_field::TextField`] with Enter to search and Escape
 /// to clear, then leave.
 fn search_bar(
@@ -362,19 +353,11 @@ fn search_bar(
     window: &mut Window,
     cx: &mut Context<EchoApp>,
 ) -> impl IntoElement {
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let accent = theme.primary.gpui(WINDOW_FG());
+    let c = app.colors();
     let focused = app.search_focus.is_focused(window);
     let pending = app.pending_search_text.take();
     let placeholder = tr(&app.state, "desktop.search_placeholder");
-    let colors = crate::text_field::TextFieldColors {
-        placeholder: muted,
-        caret: fg,
-        selection: accent.opacity(0.3),
-    };
+    let colors = text_field_colors(&c);
     let query = app.search_field.update(cx, |field, _| {
         if let Some(text) = pending {
             field.set_text(&text);
@@ -393,7 +376,9 @@ fn search_bar(
         .pl_2()
         .pr_4()
         .py_2()
-        .when(collapsed, |el| el.border_b_1().border_color(palette.border))
+        .when(collapsed, |el| {
+            el.border_b_1().border_color(c.palette.border)
+        })
         .flex()
         .flex_row()
         .items_center()
@@ -419,7 +404,7 @@ fn search_bar(
                 .py_1()
                 .rounded_md()
                 .border_1()
-                .border_color(if focused { accent } else { palette.border })
+                .border_color(if focused { c.accent } else { c.palette.border })
                 .flex()
                 .flex_row()
                 .items_center()
@@ -435,14 +420,14 @@ fn search_bar(
                         .flex_none()
                         .w(px(14.0))
                         .h(px(14.0))
-                        .text_color(muted),
+                        .text_color(c.muted),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .text_sm()
-                        .text_color(fg)
+                        .text_color(c.fg)
                         .child(app.search_field.clone()),
                 )
                 .when(!query.is_empty(), |el| {
@@ -452,7 +437,7 @@ fn search_bar(
                             .flex_none()
                             .p_1()
                             .rounded_full()
-                            .hover(move |s| s.bg(palette.wash))
+                            .hover(move |s| s.bg(c.palette.wash))
                             .on_click(cx.listener(|this: &mut EchoApp, _, window, cx| {
                                 this.search_field.update(cx, |field, _| field.set_text(""));
                                 window.focus(&this.search_focus, cx);
@@ -463,26 +448,26 @@ fn search_bar(
                                 svg()
                                     .path("icons/win-close.svg")
                                     .size(px(14.0))
-                                    .text_color(muted),
+                                    .text_color(c.muted),
                             ),
                     )
                 }),
         )
         .child(div().flex_grow(1.0))
-        .child(immersive_button(muted, palette.wash, cx))
+        .child(immersive_button(c.muted, c.palette.wash, cx))
         .child(crate::icon_button(
             "themes",
             "icons/paint-board.svg",
-            muted,
-            palette.wash,
+            c.muted,
+            c.palette.wash,
             cx,
             |this, cx| this.toggle_themes(cx),
         ))
         .child(crate::icon_button(
             "settings",
             "icons/settings.svg",
-            muted,
-            palette.wash,
+            c.muted,
+            c.palette.wash,
             cx,
             |this, cx| this.toggle_settings(cx),
         ))
@@ -549,6 +534,48 @@ pub(crate) fn playing_context_label(state: &echo_core::app::AppState) -> Option<
     Some(tr(state, "desktop.playing_from").replace("{}", &name))
 }
 
+/// A short muted message centred in the space left to it, for empty or loading lists.
+fn centered_note(color: Hsla, text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .flex_grow(1.0)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(color)
+        .child(text.into())
+        .into_any_element()
+}
+
+/// A title over a smaller subtitle, each cut short with an ellipsis.
+fn two_line(
+    title: impl Into<SharedString>,
+    title_color: Hsla,
+    subtitle: impl Into<SharedString>,
+    subtitle_color: Hsla,
+) -> Div {
+    let line = |text: SharedString| div().truncate().child(text);
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(line(title.into()).text_sm().text_color(title_color))
+        .child(line(subtitle.into()).text_xs().text_color(subtitle_color))
+}
+
+/// Text taking up the rest of its row, cut short with an ellipsis.
+fn fill_text(color: Hsla, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_grow(1.0)
+        .truncate()
+        .text_color(color)
+        .child(text.into())
+}
+
+/// A list column sharing the row's free width with its siblings in proportion to `grow`.
+fn text_cell(grow: f32, color: Hsla, text: impl Into<SharedString>) -> Div {
+    fill_text(color, text).flex_grow(grow).flex_basis(px(0.0))
+}
+
 /// Index-column text for a list row: numbered from 1, or vim-style distances from the
 /// selected row under `relative_line_numbers`.
 fn row_number(state: &echo_core::app::AppState, ix: usize, selected: usize) -> SharedString {
@@ -570,29 +597,40 @@ fn liked_cell(
     ix: usize,
     track_id: String,
     liked: bool,
-    color: Hsla,
-    palette: DesktopPalette,
+    c: Colors,
     cx: &mut Context<EchoApp>,
-) -> impl IntoElement {
-    let group = SharedString::from(format!("liked-{section}-{ix}"));
+) -> Stateful<Div> {
+    let id = format!("liked-{section}-{ix}").into();
+    like_button(id, track_id, liked, 12.0, true, c, cx).w(px(14.0))
+}
+
+/// A heart toggling whether `track_id` is liked, `icon` pixels across. `id` also names the
+/// hover group that fills a faint heart while the pointer is over it.
+pub(crate) fn like_button(
+    id: SharedString,
+    track_id: String,
+    liked: bool,
+    icon: f32,
+    stop_propagation: bool,
+    c: Colors,
+    cx: &mut Context<EchoApp>,
+) -> Stateful<Div> {
     div()
-        .id(group.clone())
-        .group(group.clone())
+        .id(id.clone())
+        .group(id.clone())
         .flex_none()
-        .w(px(14.0))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
         .on_click(cx.listener(
             move |this: &mut EchoApp, _event: &gpui::ClickEvent, _window, cx| {
-                cx.stop_propagation();
-                if let Some(event) =
-                    echo_core::intent::toggle_like_track(&mut this.state, track_id.clone())
-                {
-                    this.dispatch(event);
+                if stop_propagation {
+                    cx.stop_propagation();
                 }
-                cx.notify();
+                this.run(cx, |state| {
+                    echo_core::intent::toggle_like_track(state, track_id.clone())
+                });
             },
         ))
         .child(
@@ -600,10 +638,14 @@ fn liked_cell(
             // live on the svg itself.
             svg()
                 .path("icons/heart.svg")
-                .size(px(12.0))
-                .text_color(if liked { color } else { palette.like_dim })
+                .size(px(icon))
+                .text_color(if liked {
+                    c.secondary
+                } else {
+                    c.palette.like_dim
+                })
                 .when(!liked, |el| {
-                    el.group_hover(group, move |style| style.text_color(color))
+                    el.group_hover(id, move |style| style.text_color(c.secondary))
                 }),
         )
 }
@@ -648,49 +690,75 @@ fn thumb_image(
     this.images.get(&artwork)
 }
 
-fn thumb_element(
+/// The cached cover for `url` at `edge`, or a placeholder box holding `icon` (path, edge,
+/// colour) while it loads. Round covers are circles; square ones get rounder corners when large.
+fn thumb_with(
     this: &mut EchoApp,
     url: Option<&str>,
     edge: f32,
     round: bool,
-    muted: gpui::Hsla,
+    icon: (&'static str, f32, Hsla),
 ) -> AnyElement {
+    let radius = if round {
+        edge / 2.0
+    } else if edge >= 56.0 {
+        8.0
+    } else {
+        4.0
+    };
     match thumb_image(this, url, edge) {
-        Some(image) => {
-            let radius = if round {
-                edge / 2.0
-            } else if edge >= 56.0 {
-                8.0
-            } else {
-                4.0
-            };
-            cover_image(image, edge, radius).into_any_element()
-        }
-        None => {
-            let el = div()
-                .flex_none()
-                .w(px(edge))
-                .h(px(edge))
-                .bg(DesktopPalette::resolve(&this.state.ui.active_theme).wash)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    svg()
-                        .path("icons/music-note.svg")
-                        .w(px((edge * 0.45).max(10.0)))
-                        .h(px((edge * 0.45).max(10.0)))
-                        .text_color(muted),
-                );
-            if round {
-                el.rounded_full()
-            } else if edge >= 56.0 {
-                el.rounded(px(8.0))
-            } else {
-                el.rounded_sm()
-            }
-            .into_any_element()
-        }
+        Some(image) => cover_image(image, edge, radius).into_any_element(),
+        None => cover_placeholder(edge, radius, this.colors().palette.wash, Some(icon))
+            .into_any_element(),
+    }
+}
+
+/// [`thumb_with`] a music note as the placeholder.
+fn thumb_element(this: &mut EchoApp, url: Option<&str>, edge: f32, round: bool) -> AnyElement {
+    let icon = (
+        "icons/music-note.svg",
+        (edge * 0.45).max(10.0),
+        this.colors().muted,
+    );
+    thumb_with(this, url, edge, round, icon)
+}
+
+/// A cover-sized box standing in for missing artwork, with `icon` (path, edge, colour) centred.
+pub(crate) fn cover_placeholder(
+    edge: f32,
+    radius: f32,
+    bg: Hsla,
+    icon: Option<(&'static str, f32, Hsla)>,
+) -> Div {
+    div()
+        .flex_none()
+        .size(px(edge))
+        .rounded(px(radius))
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when_some(icon, |el, (path, size, color)| {
+            el.child(svg().path(path).size(px(size)).text_color(color))
+        })
+}
+
+impl EchoApp {
+    /// The open track list's or artist page's header picture.
+    pub(crate) fn header_cover(&mut self) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        let artwork = self.state.ui.active_library_header_image.clone()?;
+        self.images.get(&artwork)
+    }
+
+    /// The playing track's cover, or the previous track's while the current one refetches.
+    pub(crate) fn playing_cover(&mut self) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        let playback = &self.state.playback;
+        let artwork = playback
+            .playing_track_image
+            .as_ref()
+            .or(playback.previous_track_image.as_ref())
+            .cloned()?;
+        self.images.get(&artwork)
     }
 }
 
@@ -698,10 +766,7 @@ fn thumb_element(
 /// accent-bordered. Persisting the choice and refetching go through the shared intent.
 fn range_switcher(app: &EchoApp, cx: &mut Context<EchoApp>) -> Div {
     use echo_core::models::TopItemsRange;
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let accent = theme.primary.gpui(WINDOW_FG());
+    let c = app.colors();
     let active = app.state.ui.library_config.top_items_range;
 
     let mut row = div().flex().flex_row().items_center().gap_1();
@@ -711,32 +776,36 @@ fn range_switcher(app: &EchoApp, cx: &mut Context<EchoApp>) -> Div {
         (TopItemsRange::Long, "desktop.range_long"),
     ] {
         let is_active = range == active;
+        let label = tr(&app.state, key);
         row = row.child(
-            div()
-                .id(SharedString::from(format!("range-{key}")))
-                .px_2()
-                .py_1()
-                .rounded_full()
-                .border_1()
-                .text_xs()
-                .when(is_active, |el| el.border_color(accent).text_color(accent))
-                .when(!is_active, |el| {
-                    el.border_color(palette.border).text_color(muted)
-                })
-                .hover(move |style| style.bg(palette.row_hover))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this: &mut EchoApp, _event, _window, cx| {
-                    if let Some(event) =
-                        echo_core::intent::set_top_items_range(&mut this.state, range)
-                    {
-                        this.dispatch(event);
-                    }
-                    cx.notify();
-                }))
-                .child(tr(&app.state, key)),
+            chip(format!("range-{key}"), is_active, label, c).on_click(cx.listener(
+                move |this: &mut EchoApp, _event, _window, cx| {
+                    this.run(cx, |state| {
+                        echo_core::intent::set_top_items_range(state, range)
+                    });
+                },
+            )),
         );
     }
     row
+}
+
+/// A small pill in a row of choices, the active one accent-bordered.
+fn chip(id: String, active: bool, label: SharedString, c: Colors) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .px_2()
+        .py_1()
+        .rounded_full()
+        .border_1()
+        .text_xs()
+        .when(active, |el| el.border_color(c.accent).text_color(c.accent))
+        .when(!active, |el| {
+            el.border_color(c.palette.border).text_color(c.muted)
+        })
+        .hover(move |style| style.bg(c.palette.row_hover))
+        .cursor_pointer()
+        .child(label)
 }
 
 /// The docked column to the right of the main area: the queue or the lyrics, whichever the
@@ -749,10 +818,7 @@ pub fn right_panel(
     cx: &mut Context<EchoApp>,
 ) -> AnyElement {
     let width = app.effective_right_panel_width(window);
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
+    let c = app.colors();
     let title = match panel {
         RightPanel::Queue => tr(&app.state, "ui.queue"),
         RightPanel::Lyrics => tr(&app.state, "desktop.lyrics_panel"),
@@ -764,7 +830,7 @@ pub fn right_panel(
     };
     let body = match panel {
         RightPanel::Queue => queue_panel_body(app, width, cx),
-        RightPanel::Lyrics => lyric_status(app, muted).unwrap_or_else(|| {
+        RightPanel::Lyrics => lyric_status(app, c.muted).unwrap_or_else(|| {
             lyric_list(app, LyricColors::resolve(app), PANEL_LYRIC_ROW, false, cx)
         }),
     };
@@ -779,7 +845,7 @@ pub fn right_panel(
         .flex_col()
         .overflow_hidden()
         .border_l_1()
-        .border_color(palette.border)
+        .border_color(c.palette.border)
         .child(
             div()
                 .flex_none()
@@ -800,7 +866,7 @@ pub fn right_panel(
                             div()
                                 .text_sm()
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(fg)
+                                .text_color(c.fg)
                                 .truncate()
                                 .child(title),
                         )
@@ -808,10 +874,8 @@ pub fn right_panel(
                             el.child(
                                 div()
                                     .text_xs()
-                                    .text_color(muted)
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .overflow_hidden()
+                                    .text_color(c.muted)
+                                    .truncate()
                                     .child(subtitle),
                             )
                         }),
@@ -819,8 +883,8 @@ pub fn right_panel(
                 .child(crate::icon_button(
                     "right-panel-close",
                     "icons/win-close.svg",
-                    muted,
-                    palette.wash,
+                    c.muted,
+                    c.palette.wash,
                     cx,
                     |this, cx| this.set_right_panel(None, cx),
                 )),
@@ -852,9 +916,7 @@ pub(crate) enum ResizeEdge {
 /// Instead a short grip line appears at mid-height on hover and stays, accented, while the
 /// edge is being dragged. It sits inside the pane so it is drawn by that pane's own region.
 fn resize_handle(app: &EchoApp, edge: ResizeEdge) -> Div {
-    let theme = &app.state.ui.active_theme;
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let accent = theme.primary.gpui(WINDOW_FG());
+    let Colors { muted, accent, .. } = app.colors();
     let dragging = app.resizing_edge() == Some(edge);
     let group = match edge {
         ResizeEdge::Sidebar => "sidebar-resize",
@@ -881,68 +943,64 @@ fn resize_handle(app: &EchoApp, edge: ResizeEdge) -> Div {
         )
 }
 
-/// The main-area empty state: the ECHO wordmark with a vertical secondary→primary gradient, or
-/// plain status text while authenticating.
+/// The main-area status text while authenticating.
 fn library_placeholder(app: &EchoApp) -> AnyElement {
-    let theme = &app.state.ui.active_theme;
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-
-    if matches!(app.state.ui.mode, AppMode::Setup | AppMode::Authenticating) {
-        let message: SharedString = match app.state.ui.mode {
-            AppMode::Setup => tr(&app.state, "desktop.setup.waiting"),
-            _ => tr(&app.state, "desktop.setup.authenticating"),
-        };
-        return div()
-            .flex_grow(1.0)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(muted)
-            .child(message)
-            .into_any_element();
-    }
-
-    let secondary = theme.secondary.gpui(WINDOW_FG());
-    let primary = theme.primary.gpui(WINDOW_FG());
-    let playlists = app.state.data.playlists.len();
-    let albums = app.state.data.saved_albums.len();
-    let counts: SharedString = format!("{playlists} playlists · {albums} albums").into();
-
-    div()
-        .flex_grow(1.0)
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_4()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .font_family(app.mono_font.clone())
-                .text_sm()
-                .line_height(relative(1.0))
-                .children(ECHO_LOGO.iter().enumerate().map(|(index, line)| {
-                    let t = index as f32 / (ECHO_LOGO.len() - 1) as f32;
-                    div()
-                        .whitespace_nowrap()
-                        .text_color(lerp_hsla(secondary, primary, t))
-                        .child(*line)
-                })),
-        )
-        .child(div().text_xs().text_color(muted).child(counts))
-        .into_any_element()
+    let muted = app.colors().muted;
+    centered_note(muted, tr(&app.state, "desktop.setup.authenticating"))
 }
 
-fn lerp_hsla(a: gpui::Hsla, b: gpui::Hsla, t: f32) -> gpui::Hsla {
-    let a: gpui::Rgba = a.into();
-    let b: gpui::Rgba = b.into();
-    gpui::Rgba {
-        r: a.r + (b.r - a.r) * t,
-        g: a.g + (b.g - a.g) * t,
-        b: a.b + (b.b - a.b) * t,
-        a: 1.0,
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    fn literal_tr_keys(source: &str) -> Vec<String> {
+        let mut keys = Vec::new();
+        for (start, _) in source.match_indices("tr(") {
+            let preceding = source[..start].chars().next_back();
+            if preceding.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let args = &source[start + 3..];
+            let args = &args[..args.find(')').unwrap_or(args.len())];
+            let Some(last) = args.rsplit(',').next().map(str::trim) else {
+                continue;
+            };
+            if let Some(key) = last.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                keys.push(key.to_string());
+            }
+        }
+        keys
     }
-    .into()
+
+    fn collect(dir: &Path, keys: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect(&path, keys);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                keys.extend(
+                    literal_tr_keys(&source)
+                        .into_iter()
+                        .map(|key| (path.display().to_string(), key)),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_literal_translation_key_resolves_in_english() {
+        echo_core::i18n::init();
+        let mut keys = Vec::new();
+        collect(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut keys,
+        );
+        assert!(keys.len() > 50, "scanner found only {} keys", keys.len());
+        let missing: Vec<_> = keys
+            .iter()
+            .filter(|(_, key)| echo_core::i18n::t(key, "en") == *key)
+            .collect();
+        assert!(missing.is_empty(), "unresolved keys: {missing:?}");
+    }
 }

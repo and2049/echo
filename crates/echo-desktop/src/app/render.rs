@@ -5,8 +5,12 @@ impl Render for EchoApp {
         // Every theme change re-renders the app, so this is the one place that catches them
         // all (startup, the theme picker, a hot-reloaded theme file).
         self.dock_icon.sync(&self.state.ui.active_theme, cx);
-        let theme = &self.state.ui.active_theme;
-        let bg = theme.background.gpui(WINDOW_BG());
+        self.images.release(|image| {
+            window.drop_image(image).ok();
+        });
+        let colors = self.colors();
+        let bg = colors.background;
+        self.sync_playlist_fields(window, cx);
 
         // Built ahead of the chain because they borrow self mutably, like the other views.
         let command_bar = matches!(self.state.ui.mode, AppMode::Command | AppMode::Search)
@@ -49,7 +53,7 @@ impl Render for EchoApp {
             .then(|| views::playlist_add_modal(self, cx).into_any_element());
         let prompt_modal = echo_core::intent::prompt_active(&self.state)
             .then(|| views::prompt_modal(self, cx).into_any_element());
-        let frame_palette = crate::theme::DesktopPalette::resolve(&self.state.ui.active_theme);
+        let frame_palette = colors.palette;
         // Resolved before the chain so the style closure below borrows this rather than `window`.
         let corners = views::client_corners(window);
         // Windows and macOS hide the native bar (`appears_transparent`) and always want ours.
@@ -69,11 +73,7 @@ impl Render for EchoApp {
         });
 
         let root = div()
-            .key_context(if self.playlist_input_open() {
-                "list search"
-            } else {
-                LIST_CONTEXT
-            })
+            .key_context(LIST_CONTEXT)
             .track_focus(&self.focus_handle);
         let root = Self::bind_pointer_drags(root, cx);
         let root = Self::bind_actions(root, cx)
@@ -139,7 +139,7 @@ impl Render for EchoApp {
 
 impl EchoApp {
     fn status_line(&self) -> Option<gpui::AnyElement> {
-        let muted = self.state.ui.active_theme.text_muted.gpui(WINDOW_FG());
+        let muted = self.colors().muted;
         // Visual mode says so on the status line: without a mode indicator a range selection
         // looks like the list has simply highlighted several rows for no reason.
         match self.state.ui.mode {
@@ -175,15 +175,14 @@ impl EchoApp {
         // The audio-device failure banner is persistent (no expiry) and separate from the
         // status line, so transient statuses can't hide it. Core clears it on recovery.
         self.state.ui.audio_output_error.clone().map(|message| {
-            let error = self.state.ui.active_theme.error.gpui(WINDOW_FG());
-            let banner_bg = DesktopPalette::resolve(&self.state.ui.active_theme).error_wash;
+            let colors = self.colors();
             div()
                 .flex_none()
                 .px_4()
                 .py_1()
                 .text_xs()
-                .bg(banner_bg)
-                .text_color(error)
+                .bg(colors.palette.error_wash)
+                .text_color(colors.error)
                 .child(SharedString::from(message))
                 .into_any_element()
         })
@@ -192,7 +191,7 @@ impl EchoApp {
     fn update_banner(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         match &self.update_state {
             UpdateState::Ready(version) if !self.update_banner_dismissed => {
-                let palette = DesktopPalette::resolve(&self.state.ui.active_theme);
+                let palette = self.colors().palette;
                 let text = views::tr(&self.state, "desktop.settings.updates.installed")
                     .replace("{}", version);
                 Some(
@@ -247,8 +246,12 @@ impl EchoApp {
         cx: &mut Context<Self>,
     ) -> Option<std::sync::Arc<backdrop::Backdrop>> {
         // The immersive backdrop while that view is up: its colors replace the theme's for the
-        // window fill and the titlebar, and its picture goes under everything.
-        self.immersive.then(|| {
+        // window fill and the titlebar, and its picture goes under everything. Checked here
+        // rather than where the view closes so that no way of leaving it keeps the pictures.
+        if !self.immersive {
+            self.backdrops.suspend();
+        }
+        let backdrop = self.immersive.then(|| {
             let playback = &self.state.playback;
             let cover = playback
                 .playing_track_image
@@ -257,22 +260,40 @@ impl EchoApp {
             let fallback = backdrop::theme_palette(&self.state.ui.active_theme);
             let mode = self.state.ui.library_config.immersive_backdrop;
             let backdrop = self.backdrops.get(mode, cover, &fallback);
-            if let Some(build) = self.backdrops.take_build() {
+            if let Some(mut build) = self.backdrops.take_build() {
                 cx.spawn(async move |this, cx| {
-                    let built = cx.background_spawn(async move { build.run() }).await;
-                    this.update(cx, |app: &mut EchoApp, cx| {
-                        app.backdrops.install(built);
-                        cx.notify();
-                    })
-                    .ok();
+                    let (build, still) = cx
+                        .background_spawn(async move {
+                            let still = build.still();
+                            (build, still)
+                        })
+                        .await;
+                    let install = |built| {
+                        move |app: &mut EchoApp, cx: &mut Context<EchoApp>| {
+                            if app.immersive {
+                                app.backdrops.install(built);
+                            } else {
+                                app.backdrops.suspend();
+                            }
+                            cx.notify();
+                        }
+                    };
+                    let Some(still) = still else { return };
+                    if this.update(cx, install(still)).is_err() {
+                        return;
+                    }
+                    if let Some(built) = cx.background_spawn(async move { build.run() }).await {
+                        this.update(cx, install(built)).ok();
+                    }
                 })
                 .detach();
             }
-            self.backdrops.release(|image| {
-                window.drop_image(image).ok();
-            });
             backdrop
-        })
+        });
+        self.backdrops.release(|image| {
+            window.drop_image(image).ok();
+        });
+        backdrop
     }
 
     fn bind_pointer_drags(root: Div, cx: &mut Context<Self>) -> Div {
@@ -316,8 +337,56 @@ impl EchoApp {
     }
 
     fn bind_actions(root: Div, cx: &mut Context<Self>) -> Div {
-        root.on_action(
-            cx.listener(|this, _: &TogglePlayback, _window, cx| this.toggle_playback(cx)),
+        /// One `on_action` per `Action => handler` row, `this` and `cx` being the listener's.
+        macro_rules! listeners {
+            ($root:expr, $cx:ident, $this:ident; $($action:ident => $body:expr,)*) => {
+                $root$(.on_action($cx.listener(|$this, _: &$action, _, $cx| $body)))*
+            };
+        }
+        listeners!(root, cx, this;
+            TogglePlayback => this.toggle_playback(cx),
+            PageUp => this.move_selection(-PAGE_ROWS, cx),
+            PageDown => this.move_selection(PAGE_ROWS, cx),
+            HalfPageUp => this.move_selection(-PAGE_ROWS / 2, cx),
+            HalfPageDown => this.move_selection(PAGE_ROWS / 2, cx),
+            SelectFirst => this.set_selection(0, cx),
+            SelectLast => this.move_selection(isize::MAX, cx),
+            Activate => this.activate_selection(cx),
+            ConfirmPrompt => this.confirm_prompt(cx),
+            AddToPlaylist => this.add_to_playlist(cx),
+            OpenActionMenu => this.open_action_menu(cx),
+            ToggleSettings => this.toggle_settings(cx),
+            EnterVisual => this.toggle_visual(cx),
+            ToggleLike => this.toggle_like(cx),
+            FocusLibrary => this.focus_library(cx),
+            FocusTracks => this.focus_tracks(cx),
+            ToggleSidebar => this.toggle_sidebar(cx),
+            NextTrack => this.play_next(cx),
+            PreviousTrack => this.play_previous(cx),
+            ToggleShuffle => this.toggle_shuffle(cx),
+            CycleRepeat => this.cycle_repeat(cx),
+            ToggleMute => this.toggle_mute(cx),
+            SeekForward => this.seek_relative(5, cx),
+            SeekBackward => this.seek_relative(-5, cx),
+            ToggleQueue => this.toggle_queue_view(cx),
+            OpenDevices => this.open_devices(cx),
+            Dismiss => this.dismiss(cx),
+            ToggleLyrics => this.toggle_lyrics(cx),
+            ToggleThemes => this.toggle_themes(cx),
+            ToggleImmersive => this.toggle_immersive(cx),
+            VolumeUp => this.adjust_volume(1, cx),
+            VolumeDown => this.adjust_volume(-1, cx),
+            VolumeUpBig => this.adjust_volume(5, cx),
+            VolumeDownBig => this.adjust_volume(-5, cx),
+            JumpToCurrent => this.jump_to_current(cx),
+            AddToQueue => this.add_to_queue(cx),
+            TogglePin => this.toggle_pin(cx),
+            CycleTab => this.cycle_tab(cx),
+            Refresh => this.refresh_view(cx),
+            NextMatch => this.next_match(true, cx),
+            PrevMatch => this.next_match(false, cx),
+            ToggleInlineLyrics => this.toggle_inline_lyrics(cx),
+            BackOrFocusLibrary => this.back_or_focus_library(cx),
         )
         .on_action(cx.listener(|this, _: &MoveUp, _window, cx| {
             let count = this.take_count();
@@ -327,10 +396,6 @@ impl EchoApp {
             let count = this.take_count();
             this.move_selection(count, cx)
         }))
-        .on_action(cx.listener(|this, _: &PageUp, _window, cx| this.move_selection(-PAGE_ROWS, cx)))
-        .on_action(
-            cx.listener(|this, _: &PageDown, _window, cx| this.move_selection(PAGE_ROWS, cx)),
-        )
         // Takes precedence over the app-level `Quit` handler registered in `main`, which
         // cannot see the window, so the ctrl-q binding remembers the window rectangle the
         // way the platform's own close request does. The Linux caption button's close
@@ -349,13 +414,6 @@ impl EchoApp {
         // `main` alongside the menu itself.
         .on_action(cx.listener(|_, _: &MinimizeWindow, window, _cx| window.minimize_window()))
         .on_action(cx.listener(|_, _: &ZoomWindow, window, _cx| window.zoom_window()))
-        .on_action(cx.listener(|this, _: &SelectFirst, _window, cx| this.set_selection(0, cx)))
-        .on_action(cx.listener(|this, _: &SelectLast, _window, cx| this.select_last(cx)))
-        .on_action(cx.listener(|this, _: &Activate, _window, cx| this.activate_selection(cx)))
-        .on_action(cx.listener(|this, _: &ConfirmPrompt, _window, cx| this.confirm_prompt(cx)))
-        .on_action(cx.listener(|this, _: &AddToPlaylist, _window, cx| this.add_to_playlist(cx)))
-        .on_action(cx.listener(|this, _: &OpenActionMenu, _window, cx| this.open_action_menu(cx)))
-        .on_action(cx.listener(|this, _: &ToggleSettings, _window, cx| this.toggle_settings(cx)))
         .on_action(cx.listener(|this, _: &ToggleHelp, _window, cx| {
             this.help_open = !this.help_open;
             cx.notify();
@@ -369,7 +427,6 @@ impl EchoApp {
             }
             cx.notify();
         }))
-        .on_action(cx.listener(|this, _: &EnterVisual, _window, cx| this.toggle_visual(cx)))
         .on_action(cx.listener(|this, _: &MoveTrackUp, _window, cx| {
             let count = this.take_count();
             this.move_selected_track(-count, cx)
@@ -378,10 +435,6 @@ impl EchoApp {
             let count = this.take_count();
             this.move_selected_track(count, cx)
         }))
-        .on_action(cx.listener(|this, _: &ToggleLike, _window, cx| this.toggle_like(cx)))
-        .on_action(cx.listener(|this, _: &FocusLibrary, _window, cx| this.focus_library(cx)))
-        .on_action(cx.listener(|this, _: &FocusTracks, _window, cx| this.focus_tracks(cx)))
-        .on_action(cx.listener(|this, _: &ToggleSidebar, _window, cx| this.toggle_sidebar(cx)))
         .on_action(cx.listener(|this, _: &HistoryBack, _window, cx| {
             // Global binding, so keep the view still while an overlay is on top.
             if !this.overlay_open() {
@@ -393,33 +446,10 @@ impl EchoApp {
                 this.history_forward(cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &NextTrack, _window, cx| this.play_next(cx)))
-        .on_action(cx.listener(|this, _: &PreviousTrack, _window, cx| this.play_previous(cx)))
-        .on_action(cx.listener(|this, _: &ToggleShuffle, _window, cx| this.toggle_shuffle(cx)))
-        .on_action(cx.listener(|this, _: &CycleRepeat, _window, cx| this.cycle_repeat(cx)))
-        .on_action(cx.listener(|this, _: &ToggleMute, _window, cx| this.toggle_mute(cx)))
-        .on_action(cx.listener(|this, _: &SeekForward, _window, cx| this.seek_relative(5, cx)))
-        .on_action(cx.listener(|this, _: &SeekBackward, _window, cx| this.seek_relative(-5, cx)))
-        .on_action(cx.listener(|this, _: &ToggleQueue, _window, cx| this.toggle_queue_view(cx)))
-        .on_action(cx.listener(|this, _: &OpenDevices, _window, cx| this.open_devices(cx)))
-        .on_action(cx.listener(|this, _: &Dismiss, _window, cx| this.dismiss(cx)))
         .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
             window.focus(&this.search_focus, cx);
             cx.notify();
         }))
-        .on_action(cx.listener(|this, _: &ToggleLyrics, _window, cx| this.toggle_lyrics(cx)))
-        .on_action(cx.listener(|this, _: &ToggleThemes, _window, cx| this.toggle_themes(cx)))
-        .on_action(cx.listener(|this, _: &ToggleImmersive, _window, cx| this.toggle_immersive(cx)))
-        .on_action(
-            cx.listener(|this, _: &HalfPageUp, _window, cx| {
-                this.move_selection(-PAGE_ROWS / 2, cx)
-            }),
-        )
-        .on_action(
-            cx.listener(|this, _: &HalfPageDown, _window, cx| {
-                this.move_selection(PAGE_ROWS / 2, cx)
-            }),
-        )
         // `0` extends a pending count (`10j`); bare `0` keeps its seek-to-start role.
         .on_action(cx.listener(|this, _: &SeekStart, _window, cx| {
             if let Some(count) = this.pending_count {
@@ -429,11 +459,6 @@ impl EchoApp {
                 this.seek_start(cx)
             }
         }))
-        .on_action(cx.listener(|this, _: &VolumeUp, _window, cx| this.adjust_volume(1, cx)))
-        .on_action(cx.listener(|this, _: &VolumeDown, _window, cx| this.adjust_volume(-1, cx)))
-        .on_action(cx.listener(|this, _: &VolumeUpBig, _window, cx| this.adjust_volume(5, cx)))
-        .on_action(cx.listener(|this, _: &VolumeDownBig, _window, cx| this.adjust_volume(-5, cx)))
-        .on_action(cx.listener(|this, _: &JumpToCurrent, _window, cx| this.jump_to_current(cx)))
         .on_action(
             cx.listener(|this, _: &OpenCommand, window, cx| this.open_command("", window, cx)),
         )
@@ -446,23 +471,11 @@ impl EchoApp {
             }
         }))
         .on_action(cx.listener(|this, _: &RenamePrompt, window, cx| this.rename_prompt(window, cx)))
-        .on_action(cx.listener(|this, _: &AddToQueue, _window, cx| this.add_to_queue(cx)))
-        .on_action(cx.listener(|this, _: &TogglePin, _window, cx| this.toggle_pin(cx)))
-        .on_action(cx.listener(|this, _: &CycleTab, _window, cx| this.cycle_tab(cx)))
-        .on_action(cx.listener(|this, _: &Refresh, _window, cx| this.refresh_view(cx)))
         .on_action(cx.listener(|this, _: &OpenHome, window, cx| {
             this.open_home(cx);
             window.focus(&this.focus_handle, cx);
         }))
         .on_action(cx.listener(|this, _: &OpenFilter, window, cx| this.open_filter(window, cx)))
-        .on_action(cx.listener(|this, _: &NextMatch, _window, cx| this.next_match(true, cx)))
-        .on_action(cx.listener(|this, _: &PrevMatch, _window, cx| this.next_match(false, cx)))
-        .on_action(
-            cx.listener(|this, _: &ToggleInlineLyrics, _window, cx| this.toggle_inline_lyrics(cx)),
-        )
-        .on_action(
-            cx.listener(|this, _: &BackOrFocusLibrary, _window, cx| this.back_or_focus_library(cx)),
-        )
     }
 
     // Digits are unbound, so they fall through the key bindings to this listener and
@@ -474,9 +487,6 @@ impl EchoApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.handle_playlist_input(event, window, cx) {
-            return;
-        }
         if !self.focus_handle.is_focused(window) {
             return;
         }

@@ -25,11 +25,8 @@ const FADE: (f32, f32) = (0.55, 0.95);
 const FADE_DEPTH: f32 = 0.7;
 
 pub fn paint(palette: &CoverPalette, base: Rgb, tone: Tone, phase: f32) -> Raster {
-    let (lo, hi) = tone.shape_luminance();
     let n = palette.colors.len();
-    let colors: Vec<Rgb> = (0..n)
-        .map(|ix| palette.color(ix).with_luminance_in(lo, hi))
-        .collect();
+    let colors = palette.shapes(tone, n);
     let mut raster = Raster::new(SIZE.0, SIZE.1, base);
     raster.map(|x, y, _| {
         let sample = march::march((x - 0.5) * ASPECT, y - 0.5, TAU * phase);

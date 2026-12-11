@@ -88,10 +88,7 @@ impl Curtain {
 }
 
 pub fn paint(palette: &CoverPalette, base: Rgb, tone: Tone, phase: f32) -> Raster {
-    let (lo, hi) = tone.shape_luminance();
-    let colors: Vec<Rgb> = (0..CURTAINS.len())
-        .map(|ix| palette.color(ix).with_luminance_in(lo, hi))
-        .collect();
+    let colors = palette.shapes(tone, CURTAINS.len());
     let mut raster = Raster::new(SIZE.0, SIZE.1, base);
     raster.map(|x, y, color| {
         CURTAINS

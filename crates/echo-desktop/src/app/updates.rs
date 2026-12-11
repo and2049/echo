@@ -19,10 +19,7 @@ impl EchoApp {
             startup_elapsed: now.duration_since(self.started_at)
                 >= update::AUTO_CHECK_STARTUP_DELAY,
             due: update::auto_check_due(self.last_auto_check, now, update::AUTO_CHECK_INTERVAL),
-            busy: matches!(
-                self.update_state,
-                UpdateState::Checking | UpdateState::Downloading(_)
-            ),
+            busy: self.update_state.is_busy(),
             available: matches!(self.update_state, UpdateState::Available(_)),
             pending: self.auto_update_pending,
             installed: self.auto_update_installed,
@@ -35,6 +32,25 @@ impl EchoApp {
             AutoStep::Install => self.install_update(cx),
             AutoStep::Skip | AutoStep::Notify => {}
         }
+    }
+
+    /// Records how a check or install ended; a receive error means the task went away.
+    fn settle<T>(
+        &mut self,
+        outcome: Result<
+            Result<T, echo_core::update::UpdateError>,
+            tokio::sync::oneshot::error::RecvError,
+        >,
+        state: impl FnOnce(T) -> UpdateState,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_state = match outcome {
+            Ok(Ok(value)) => state(value),
+            Ok(Err(error)) => UpdateState::from_error(error),
+            Err(_) => UpdateState::Failed(self.state.t("desktop.settings.updates.failed")),
+        };
+        self.finish_update_operation();
+        cx.notify();
     }
 
     fn finish_update_operation(&mut self) {
@@ -107,12 +123,8 @@ impl EchoApp {
                     } else {
                         cx.global_mut::<Shell>().instance_task = listener;
                         app.restarting = false;
-                        app.state.ui.status_message = Some(
-                            views::tr(&app.state, "desktop.settings.updates.restart_failed")
-                                .to_string(),
-                        );
-                        app.state.ui.status_message_expiry =
-                            Some(std::time::Instant::now() + Duration::from_secs(5));
+                        let message = app.state.t("desktop.settings.updates.restart_failed");
+                        app.state.set_status(message, 5);
                         cx.notify();
                     }
                 });
@@ -122,10 +134,7 @@ impl EchoApp {
     }
 
     fn start_update_check(&mut self, automatic: bool, cx: &mut Context<Self>) {
-        if matches!(
-            self.update_state,
-            UpdateState::Checking | UpdateState::Downloading(_)
-        ) {
+        if self.update_state.is_busy() {
             return;
         }
         self.auto_update_pending = automatic;
@@ -143,21 +152,14 @@ impl EchoApp {
         cx.spawn(async move |this, cx| {
             let outcome = rx.await;
             let _ = this.update(cx, |app: &mut EchoApp, cx| {
-                app.update_state = match outcome {
-                    Ok(Ok(echo_core::update::Check::UpToDate)) => UpdateState::UpToDate,
-                    Ok(Ok(echo_core::update::Check::Available(release))) => {
-                        UpdateState::Available(release)
-                    }
-                    Ok(Err(error)) => UpdateState::from_error(error),
-                    Err(_) => UpdateState::Failed(
-                        views::tr(&app.state, "desktop.settings.updates.failed").to_string(),
-                    ),
+                let state = |check| match check {
+                    echo_core::update::Check::UpToDate => UpdateState::UpToDate,
+                    echo_core::update::Check::Available(release) => UpdateState::Available(release),
                 };
-                app.finish_update_operation();
+                app.settle(outcome, state, cx);
                 if app.auto_update_pending {
                     app.maybe_auto_update(cx);
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -171,12 +173,7 @@ impl EchoApp {
         // Resolved before the download so a read-only install fails immediately.
         let plan = match echo_core::update::plan() {
             Ok(plan) => plan,
-            Err(error) => {
-                self.update_state = UpdateState::from_error(error);
-                self.finish_update_operation();
-                cx.notify();
-                return;
-            }
+            Err(error) => return self.settle(Ok(Err(error)), UpdateState::Ready, cx),
         };
 
         self.update_state = UpdateState::Downloading(0);
@@ -208,15 +205,7 @@ impl EchoApp {
             }
             let outcome = done_rx.await;
             let _ = this.update(cx, |app: &mut EchoApp, cx| {
-                app.update_state = match outcome {
-                    Ok(Ok(version)) => UpdateState::Ready(version),
-                    Ok(Err(error)) => UpdateState::from_error(error),
-                    Err(_) => UpdateState::Failed(
-                        views::tr(&app.state, "desktop.settings.updates.failed").to_string(),
-                    ),
-                };
-                app.finish_update_operation();
-                cx.notify();
+                app.settle(outcome, UpdateState::Ready, cx)
             });
         })
         .detach();

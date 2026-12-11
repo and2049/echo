@@ -142,7 +142,6 @@
     "devices_title": "连接到设备",
     "devices_none": "未找到设备 — Spotify 是否已在某处打开？",
     "playlist_add_title": "添加到播放列表",
-    "playlist_add_none": "没有你可以编辑的播放列表",
     "sort": {
       "original": "原始顺序",
       "title": "标题",
@@ -273,7 +272,6 @@
       "client_id": "Client ID",
       "client_secret": "Client Secret",
       "save": "保存并连接",
-      "waiting": "等待 Spotify 凭据…",
       "authenticating": "正在通过 Spotify 验证……请在浏览器中完成登录"
     },
     "menu": {

@@ -31,14 +31,10 @@ pub fn titlebar(
     window: &mut Window,
     cx: &mut Context<EchoApp>,
 ) -> impl IntoElement {
-    let theme = &app.state.ui.active_theme;
+    let theme = app.colors();
     let (fg, surface, hover) = match immersive {
         Some(colors) => (colors.text, gpui::transparent_black(), colors.wash),
-        None => (
-            theme.text.gpui(WINDOW_FG()),
-            theme.surface.gpui(crate::theme::PANEL_BG()),
-            DesktopPalette::resolve(theme).menu_hover,
-        ),
+        None => (theme.fg, theme.surface, theme.palette.menu_hover),
     };
     let fullscreen = window.is_fullscreen();
     let maximized = window.is_maximized();
@@ -65,9 +61,7 @@ pub fn titlebar(
         .justify_between()
         .bg(surface)
         .map(|el| {
-            if fullscreen {
-                el.pl_3()
-            } else if cfg!(target_os = "macos") {
+            if !fullscreen && cfg!(target_os = "macos") {
                 el.pl(px(TRAFFIC_LIGHT_PADDING))
             } else {
                 el.pl_3()
@@ -274,7 +268,10 @@ pub(crate) fn round_client_corners<E: Styled>(
     corners: Option<gpui::Tiling>,
     which: ClientCorners,
 ) -> E {
-    let radii = client_corner_radii(corners, which);
+    with_radii(el, client_corner_radii(corners, which))
+}
+
+fn with_radii<E: Styled>(el: E, radii: gpui::Corners<gpui::Pixels>) -> E {
     el.rounded_tl(radii.top_left)
         .rounded_tr(radii.top_right)
         .rounded_bl(radii.bottom_left)
@@ -379,10 +376,7 @@ pub fn window_frame(
                 .map(|el| {
                     let radii =
                         corner_radii(Some(tiling), ClientCorners::All, CLIENT_CORNER_RADIUS);
-                    el.rounded_tl(radii.top_left)
-                        .rounded_tr(radii.top_right)
-                        .rounded_bl(radii.bottom_left)
-                        .rounded_br(radii.bottom_right)
+                    with_radii(el, radii)
                 })
                 // A hairline outline stands in for the frame the compositor is not drawing, so
                 // the window still reads as one against a same-coloured background behind it.

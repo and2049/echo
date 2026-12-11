@@ -35,15 +35,10 @@ fn home_play_button(
         .on_click(cx.listener(move |this: &mut EchoApp, _, window, cx| {
             cx.stop_propagation();
             window.focus(&this.focus_handle, cx);
-            let event = if let Some(row) = search_row {
-                echo_core::intent::play_search_row(&mut this.state, row)
-            } else {
-                echo_core::intent::play_home_item(&mut this.state, item.clone())
-            };
-            if let Some(event) = event {
-                this.dispatch(event);
-            }
-            cx.notify();
+            this.run(cx, |state| match search_row {
+                Some(row) => echo_core::intent::play_search_row(state, row),
+                None => echo_core::intent::play_home_item(state, item.clone()),
+            });
         }))
         .child(svg().path("icons/play.svg").size(px(18.0)).text_color(fg))
 }
@@ -57,12 +52,7 @@ pub(super) fn home_card(
     cx: &mut Context<EchoApp>,
 ) -> AnyElement {
     use echo_core::home::HomeItemKind;
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let accent = theme.primary.gpui(WINDOW_FG());
-    let background = theme.background.gpui(crate::theme::WINDOW_BG());
+    let c = app.colors();
     let title = home_item_title(&app.state, &item);
     let subtitle = if item.kind == HomeItemKind::Artist {
         tr(&app.state, "desktop.home_artist")
@@ -78,32 +68,18 @@ pub(super) fn home_card(
     };
     let edge = if quick { 56.0 } else { 160.0 };
     let cover = if item.id == "LIKED_SONGS" {
-        div()
-            .size(px(edge))
-            .flex_none()
-            .rounded(px(8.0))
-            .bg(palette.wash)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                svg()
-                    .path("icons/heart.svg")
-                    .size(px(edge * 0.45))
-                    .text_color(accent),
-            )
-            .into_any_element()
+        let heart = ("icons/heart.svg", edge * 0.45, c.accent);
+        cover_placeholder(edge, 8.0, c.palette.wash, Some(heart)).into_any_element()
     } else {
         thumb_element(
             app,
             item.image_url.as_deref(),
             edge,
             item.kind == HomeItemKind::Artist,
-            muted,
         )
     };
     let play = if search_row.is_none() || !item.id.starts_with("local-") {
-        home_play_button(item.clone(), search_row, accent, background, cx).into_any_element()
+        home_play_button(item.clone(), search_row, c.accent, c.background, cx).into_any_element()
     } else {
         div().absolute().into_any_element()
     };
@@ -114,21 +90,19 @@ pub(super) fn home_card(
         .min_w_0()
         .cursor_pointer()
         .rounded(px(8.0))
-        .text_color(fg)
-        .when(selected, |el| el.bg(palette.row_selected))
-        .hover(move |style| style.bg(palette.row_hover))
+        .text_color(c.fg)
+        .when(selected, |el| el.bg(c.palette.row_selected))
+        .hover(move |style| style.bg(c.palette.row_hover))
         .on_click(cx.listener(move |this: &mut EchoApp, _, window, cx| {
             window.focus(&this.focus_handle, cx);
-            let event = if search_row.is_some() {
-                echo_core::intent::activate_search_result(&mut this.state, index)
-            } else {
-                this.state.ui.selected_home_index = index;
-                echo_core::intent::open_home_item(&mut this.state, item.clone())
-            };
-            if let Some(event) = event {
-                this.dispatch(event);
-            }
-            cx.notify();
+            this.run(cx, |state| {
+                if search_row.is_some() {
+                    echo_core::intent::activate_search_result(state, index)
+                } else {
+                    state.ui.selected_home_index = index;
+                    echo_core::intent::open_home_item(state, item.clone())
+                }
+            });
         }));
     if quick {
         base.flex_1()
@@ -138,8 +112,8 @@ pub(super) fn home_card(
             .gap_2()
             .overflow_hidden()
             .border_1()
-            .border_color(palette.border)
-            .when(!selected, |el| el.bg(palette.wash))
+            .border_color(c.palette.border)
+            .when(!selected, |el| el.bg(c.palette.wash))
             .child(cover)
             .child(
                 div()
@@ -174,7 +148,7 @@ pub(super) fn home_card(
                     .px_1()
                     .pb_2()
                     .text_xs()
-                    .text_color(muted)
+                    .text_color(c.muted)
                     .truncate()
                     .child(subtitle),
             )
@@ -188,10 +162,7 @@ pub(super) fn home_view(
     cx: &mut Context<EchoApp>,
 ) -> impl IntoElement {
     use echo_core::home::{HomeShelfKind, home_shelves, pending_shelves};
-    let palette = DesktopPalette::resolve(&app.state.ui.active_theme);
-    let fg = app.state.ui.active_theme.text.gpui(WINDOW_FG());
-    let muted = app.state.ui.active_theme.text_muted.gpui(WINDOW_FG());
-    let accent = app.state.ui.active_theme.primary.gpui(WINDOW_FG());
+    let c = app.colors();
     let mut shelves = home_shelves(&app.state);
     let width = app.main_content_width(window);
     let columns = if width >= 640.0 {
@@ -231,14 +202,14 @@ pub(super) fn home_view(
                     div()
                         .text_size(px(28.0))
                         .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(fg)
+                        .text_color(c.fg)
                         .child(tr(&app.state, echo_core::home::local_greeting_key())),
                 )
                 .when(empty, |el| {
                     el.child(
                         div()
                             .text_sm()
-                            .text_color(muted)
+                            .text_color(c.muted)
                             .child(tr(&app.state, "desktop.home_empty")),
                     )
                 }),
@@ -256,17 +227,11 @@ pub(super) fn home_view(
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(18.0))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(fg)
-                                .child(tr(&app.state, kind.title_key())),
-                        )
+                        .child(shelf_title(c.fg, tr(&app.state, kind.title_key())))
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(muted)
+                                .text_color(c.muted)
                                 .child(tr(&app.state, "desktop.home_loading")),
                         ),
                 );
@@ -315,16 +280,9 @@ pub(super) fn home_view(
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(
-                    div()
-                        .text_size(px(18.0))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(fg)
-                        .px_4()
-                        .child(tr(&app.state, shelf.kind.title_key())),
-                )
+                .child(shelf_title(c.fg, tr(&app.state, shelf.kind.title_key())).px_4())
                 .child(row)
-                .child(shelf_scrollbar(scroll, palette, accent, cx)),
+                .child(shelf_scrollbar(scroll, c.palette, c.accent, cx)),
         );
     }
     echo_core::thumbnails::drain_pending(&mut app.state, &app.worker_tx);

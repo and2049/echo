@@ -1,9 +1,8 @@
 use super::*;
 
-/// The theme picker: every loaded theme by name, the active one accented.
-/// Theme names in the order the picker lists them. `EchoApp::theme_modal_index` indexes into
-/// this, so keyboard selection and rendering must both go through here or the two drift.
-/// The picker's rows for one appearance: its themes, each with its sibling in the other.
+/// The picker's rows for one appearance, in the order it lists them: its themes, each with
+/// its sibling in the other. `EchoApp::theme_modal_index` indexes into this, so keyboard
+/// selection and rendering must both go through here or the two drift.
 pub fn theme_rows(
     state: &echo_core::app::AppState,
     scheme: echo_core::config::Scheme,
@@ -20,12 +19,7 @@ pub fn theme_rows(
 pub fn theme_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement {
     use echo_core::config::ThemeMode;
 
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let surface = theme.surface.gpui(crate::theme::PANEL_BG());
-    let accent = theme.primary.gpui(WINDOW_FG());
+    let colors = app.colors();
 
     let config = &app.state.ui.library_config;
     let mode = config.theme_mode.unwrap_or(ThemeMode::Auto);
@@ -34,89 +28,66 @@ pub fn theme_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEle
     let chosen = echo_core::theme::selected_name(config, &app.state.ui.themes, tab);
     let selected = app.theme_modal_index;
 
-    let swatches = theme_swatches(app, &rows, surface);
+    let swatches = theme_swatches(app, &rows, colors.surface);
     let mode_control = theme_mode_control(app, mode, cx);
     let tabs = theme_scheme_tabs(app, mode, tab, cx);
 
-    div()
-        .id("theme-backdrop")
-        .absolute()
-        .inset_0()
-        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
-        .flex()
-        .items_center()
-        .justify_center()
-        .occlude()
-        .on_click(cx.listener(|this: &mut EchoApp, _event, _window, cx| {
-            this.theme_modal_open = false;
-            cx.notify();
-        }))
-        .child(
-            div()
-                .id("theme-panel")
-                .w(px(340.0))
-                .max_h(px(480.0))
-                .rounded_lg()
-                .border_1()
-                .border_color(palette.menu_border)
-                .bg(surface)
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .overflow_hidden()
-                .on_click(cx.listener(|_this, _event, _window, cx| cx.stop_propagation()))
-                .child(
-                    div()
-                        .flex_none()
-                        .px_1()
-                        .pb_3()
-                        .border_b_1()
-                        .border_color(palette.menu_border)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(fg)
-                                .child(tr(&app.state, "desktop.theme")),
-                        )
-                        .child(mode_control),
-                )
-                .when_some(tabs, |el, tabs| el.child(tabs))
-                .child(if rows.is_empty() {
-                    div()
-                        .py_4()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(tr(&app.state, "desktop.no_themes"))
-                        .into_any_element()
-                } else {
-                    let row_colors = ThemeRowColors {
-                        palette,
-                        fg,
-                        muted,
-                        accent,
-                        chosen: chosen.clone(),
-                        selected,
-                    };
-                    div()
-                        .id("theme-list")
-                        .flex()
-                        .flex_col()
-                        // Sized by its rows, shrinking (and scrolling) once the panel is full.
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&app.theme_modal_scroll)
-                        .children(rows.into_iter().zip(swatches).enumerate().map(
-                            |(ix, (row, swatch))| theme_list_row(ix, row, swatch, &row_colors, cx),
-                        ))
-                        .into_any_element()
-                }),
-        )
+    modal_backdrop("theme-backdrop", true, cx, |this| {
+        this.theme_modal_open = false
+    })
+    .occlude()
+    .child(
+        modal_panel("theme-panel", 340.0, colors)
+            .max_h(px(480.0))
+            .p_3()
+            .gap_2()
+            .overflow_hidden()
+            .on_click(cx.listener(|_this, _event, _window, cx| cx.stop_propagation()))
+            .child(
+                div()
+                    .flex_none()
+                    .px_1()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(colors.palette.menu_border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(colors.fg)
+                            .child(tr(&app.state, "desktop.theme")),
+                    )
+                    .child(mode_control),
+            )
+            .when_some(tabs, |el, tabs| el.child(tabs))
+            .child(if rows.is_empty() {
+                div()
+                    .py_4()
+                    .text_sm()
+                    .text_color(colors.muted)
+                    .child(tr(&app.state, "desktop.no_themes"))
+                    .into_any_element()
+            } else {
+                div()
+                    .id("theme-list")
+                    .flex()
+                    .flex_col()
+                    // Sized by its rows, shrinking (and scrolling) once the panel is full.
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&app.theme_modal_scroll)
+                    .children(rows.into_iter().zip(swatches).enumerate().map(
+                        |(ix, (row, swatch))| {
+                            theme_list_row(ix, row, swatch, colors, &chosen, selected, cx)
+                        },
+                    ))
+                    .into_any_element()
+            }),
+    )
 }
 
 /// Background, accent and second accent of each listed theme. Choosing does not preview,
@@ -153,45 +124,16 @@ fn theme_mode_control(
     cx: &mut Context<EchoApp>,
 ) -> Div {
     use echo_core::config::ThemeMode;
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
     let mode_label =
         |mode: ThemeMode| tr(&app.state, &format!("desktop.theme_mode.{}", mode.name()));
 
-    div()
-        .flex_none()
-        .h(px(24.0))
-        .flex()
-        .flex_row()
-        .rounded_md()
-        .border_1()
-        .border_color(palette.menu_border)
-        .overflow_hidden()
-        .children(ThemeMode::ALL.into_iter().enumerate().map(|(ix, option)| {
-            let active = option == mode;
-            div()
-                .id(SharedString::from(format!("theme-mode-{}", option.name())))
-                .h_full()
-                .px_3()
-                .flex()
-                .items_center()
-                .text_xs()
-                .text_color(if active { fg } else { muted })
-                .when(ix > 0, |el| {
-                    el.border_l_1().border_color(palette.menu_border)
-                })
-                .when(active, |el| el.bg(palette.menu_selected))
-                .when(!active, |el| {
-                    el.cursor_pointer()
-                        .hover(move |style| style.bg(palette.menu_hover))
-                })
-                .on_click(cx.listener(move |this: &mut EchoApp, _event, _window, cx| {
-                    this.set_theme_mode(option, cx);
-                }))
-                .child(mode_label(option))
-        }))
+    let segments = ThemeMode::ALL.into_iter().map(|option| {
+        let id = format!("theme-mode-{}", option.name()).into();
+        let click =
+            move |this: &mut EchoApp, cx: &mut Context<EchoApp>| this.set_theme_mode(option, cx);
+        (id, mode_label(option), option == mode, click)
+    });
+    segmented_control(app.colors(), segments, cx)
 }
 
 /// Under `Auto` only: one tab per appearance, the listed one underlined.
@@ -202,10 +144,7 @@ fn theme_scheme_tabs(
     cx: &mut Context<EchoApp>,
 ) -> Option<Div> {
     use echo_core::config::{Scheme, ThemeMode};
-    let theme = &app.state.ui.active_theme;
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let accent = theme.primary.gpui(WINDOW_FG());
+    let c = app.colors();
     let scheme_label =
         |scheme: Scheme| tr(&app.state, &format!("desktop.theme_mode.{}", scheme.name()));
 
@@ -224,12 +163,12 @@ fn theme_scheme_tabs(
                     .pb_1()
                     .border_b_2()
                     .border_color(if active {
-                        accent
+                        c.accent
                     } else {
                         gpui::transparent_black()
                     })
                     .text_sm()
-                    .text_color(if active { fg } else { muted })
+                    .text_color(if active { c.fg } else { c.muted })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this: &mut EchoApp, _event, _window, cx| {
                         this.show_theme_list(scheme, cx);
@@ -239,32 +178,16 @@ fn theme_scheme_tabs(
     })
 }
 
-/// What every row of the theme list shares.
-struct ThemeRowColors {
-    palette: DesktopPalette,
-    fg: Hsla,
-    muted: Hsla,
-    accent: Hsla,
-    chosen: String,
-    selected: usize,
-}
-
 fn theme_list_row(
     ix: usize,
     row: echo_core::theme::ThemeRow,
     swatch: [Hsla; 3],
-    colors: &ThemeRowColors,
+    colors: Colors,
+    chosen: &str,
+    selected: usize,
     cx: &mut Context<EchoApp>,
 ) -> Stateful<Div> {
-    let ThemeRowColors {
-        palette,
-        fg,
-        muted,
-        accent,
-        ref chosen,
-        selected,
-    } = *colors;
-    let is_chosen = row.name == *chosen;
+    let is_chosen = row.name == chosen;
     let is_selected = ix == selected;
     let clicked = row.name.clone();
     div()
@@ -278,9 +201,9 @@ fn theme_list_row(
         .items_center()
         .gap_3()
         .text_sm()
-        .when(is_selected, |el| el.bg(palette.menu_selected))
+        .when(is_selected, |el| el.bg(colors.palette.menu_selected))
         .when(!is_selected, |el| {
-            el.hover(move |style| style.bg(palette.menu_hover))
+            el.hover(move |style| style.bg(colors.palette.menu_hover))
         })
         .cursor_pointer()
         .on_click(cx.listener(move |this: &mut EchoApp, _event, _window, cx| {
@@ -297,7 +220,7 @@ fn theme_list_row(
                 .flex_row()
                 .rounded_sm()
                 .border_1()
-                .border_color(palette.menu_border)
+                .border_color(colors.palette.menu_border)
                 .overflow_hidden()
                 .children(
                     swatch
@@ -314,18 +237,18 @@ fn theme_list_row(
                 .gap_1()
                 .child(
                     div()
-                        .text_color(if is_chosen { accent } else { fg })
+                        .text_color(if is_chosen { colors.accent } else { colors.fg })
                         .child(SharedString::from(row.name)),
                 )
                 .when_some(row.sibling, |el, sibling| {
                     el.child(
                         div()
-                            .text_color(muted)
+                            .text_color(colors.muted)
                             .child(SharedString::from(format!("/ {sibling}"))),
                     )
                 }),
         )
         .when(is_chosen, |el| {
-            el.child(div().flex_none().text_color(accent).child("✓"))
+            el.child(div().flex_none().text_color(colors.accent).child("✓"))
         })
 }

@@ -83,11 +83,7 @@ pub const KEY_HELP: &[(&str, &[(&str, &str)])] = &[
 
 /// The help overlay: every keybinding, plus every `:` command straight from the registry.
 pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement {
-    let theme = &app.state.ui.active_theme;
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let surface = theme.surface.gpui(crate::theme::PANEL_BG());
-    let accent = theme.primary.gpui(WINDOW_FG());
+    let c = app.colors();
 
     let entry = |keys: &'static str, what: SharedString| {
         div()
@@ -101,10 +97,10 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
                     .flex_none()
                     .w(px(112.0))
                     .text_xs()
-                    .text_color(accent)
+                    .text_color(c.accent)
                     .child(keys),
             )
-            .child(div().text_xs().text_color(muted).child(what))
+            .child(div().text_xs().text_color(c.muted).child(what))
     };
 
     let state = &app.state;
@@ -117,7 +113,7 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
                 div()
                     .pb_1()
                     .text_xs()
-                    .text_color(fg)
+                    .text_color(c.fg)
                     .child(tr(state, title_key)),
             )
             .children(
@@ -126,31 +122,12 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
             )
     };
 
-    div()
-        .id("help-backdrop")
-        .absolute()
-        .inset_0()
-        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
-        .flex()
-        .items_center()
-        .justify_center()
+    modal_backdrop("help-backdrop", true, cx, |this| this.help_open = false)
         .occlude()
-        .on_click(cx.listener(|this: &mut EchoApp, _event, _window, cx| {
-            this.help_open = false;
-            cx.notify();
-        }))
         .child(
-            div()
-                .id("help-panel")
-                .w(px(700.0))
+            modal_panel("help-panel", 700.0, c)
                 .max_h(px(600.0))
-                .rounded_lg()
-                .border_1()
-                .border_color(DesktopPalette::resolve(&app.state.ui.active_theme).menu_border)
-                .bg(surface)
                 .p_4()
-                .flex()
-                .flex_col()
                 .overflow_hidden()
                 .on_click(cx.listener(|_this, _event, _window, cx| cx.stop_propagation()))
                 .child(
@@ -163,13 +140,13 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(fg)
+                                .text_color(c.fg)
                                 .child(tr(&app.state, "desktop.help.title")),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(muted)
+                                .text_color(c.muted)
                                 .child(tr(&app.state, "desktop.help.esc_close")),
                         ),
                 )
@@ -196,7 +173,7 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
                                     div()
                                         .pb_1()
                                         .text_xs()
-                                        .text_color(fg)
+                                        .text_color(c.fg)
                                         .child(tr(&app.state, "desktop.help.commands")),
                                 )
                                 .children(echo_core::commands::COMMANDS.iter().map(
@@ -208,13 +185,13 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
                                             .child(
                                                 div()
                                                     .text_xs()
-                                                    .text_color(accent)
+                                                    .text_color(c.accent)
                                                     .child(SharedString::from(format!(":{usage}"))),
                                             )
                                             .child(
                                                 div()
                                                     .text_xs()
-                                                    .text_color(muted)
+                                                    .text_color(c.muted)
                                                     .child(*description),
                                             )
                                     },

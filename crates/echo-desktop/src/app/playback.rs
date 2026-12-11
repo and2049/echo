@@ -54,18 +54,13 @@ impl EchoApp {
     pub(crate) fn add_to_queue(&mut self, cx: &mut Context<Self>) {
         // In visual mode `q` queues the whole range.
         if self.multi_selected() {
-            if let Some(event) = echo_core::intent::queue_visual_selection(&mut self.state) {
-                self.dispatch(event);
-            }
-            cx.notify();
+            self.run(cx, echo_core::intent::queue_visual_selection);
             return;
         }
         if let Some(event) = echo_core::intent::queue_selected_track(&self.state) {
             self.dispatch(event);
-            self.state.ui.status_message =
-                Some(views::tr(&self.state, "desktop.added_to_queue").to_string());
-            self.state.ui.status_message_expiry =
-                Some(std::time::Instant::now() + Duration::from_secs(3));
+            self.state
+                .set_status(self.state.t("desktop.added_to_queue"), 3);
         }
         cx.notify();
     }
@@ -81,88 +76,55 @@ impl EchoApp {
     }
 
     pub(crate) fn adjust_volume(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let event = echo_core::intent::adjust_volume(&mut self.state, delta);
-        self.dispatch(event);
-        cx.notify();
+        self.run(cx, |state| echo_core::intent::adjust_volume(state, delta));
     }
 
     pub(crate) fn seek_start(&mut self, cx: &mut Context<Self>) {
-        if let Some(event) = echo_core::intent::seek_to(&mut self.state, 0) {
-            self.dispatch(event);
-        }
-        cx.notify();
+        self.run(cx, |state| echo_core::intent::seek_to(state, 0));
     }
 
     pub(crate) fn toggle_playback(&mut self, cx: &mut Context<Self>) {
-        let event = echo_core::intent::toggle_playback(&mut self.state);
-        self.dispatch(event);
-        cx.notify();
+        self.run(cx, echo_core::intent::toggle_playback);
     }
 
     pub(crate) fn play_next(&mut self, cx: &mut Context<Self>) {
-        let event = echo_core::intent::next_track(&mut self.state);
-        self.dispatch(event);
-        cx.notify();
+        self.run(cx, echo_core::intent::next_track);
     }
 
     pub(crate) fn play_previous(&mut self, cx: &mut Context<Self>) {
-        let event = echo_core::intent::previous_track(&self.state);
-        self.dispatch(event);
-        cx.notify();
+        self.run(cx, |state| echo_core::intent::previous_track(state));
     }
 
     pub(crate) fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
         if self.state.ui.duplicate_prompt.is_some() {
-            if let Some(event) = echo_core::intent::confirm_duplicate_skip(&mut self.state) {
-                self.dispatch(event);
-            }
-            cx.notify();
+            self.run(cx, echo_core::intent::confirm_duplicate_skip);
             return;
         }
-        let event = echo_core::intent::toggle_shuffle(&mut self.state);
-        self.dispatch(event);
-        cx.notify();
+        self.run(cx, echo_core::intent::toggle_shuffle);
     }
 
     pub(crate) fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
-        let event = echo_core::intent::cycle_repeat(&mut self.state);
-        self.dispatch(event);
-        cx.notify();
+        self.run(cx, echo_core::intent::cycle_repeat);
     }
 
     pub(crate) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
-        let event = echo_core::intent::toggle_mute(&mut self.state);
-        self.dispatch(event);
-        cx.notify();
+        self.run(cx, echo_core::intent::toggle_mute);
     }
 
     pub(crate) fn seek_relative(&mut self, seconds: i64, cx: &mut Context<Self>) {
-        if let Some(event) = echo_core::intent::seek_by(&mut self.state, seconds) {
-            self.dispatch(event);
-        }
-        cx.notify();
+        self.run(cx, |state| echo_core::intent::seek_by(state, seconds));
     }
 
-    fn seek_to_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
-        let target = (self.state.playback.duration_ms as f32 * fraction.clamp(0.0, 1.0)) as u32;
-        if let Some(event) = echo_core::intent::seek_to(&mut self.state, target) {
-            self.dispatch(event);
-        }
-        cx.notify();
-    }
-
-    fn set_volume_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
-        let volume = (fraction.clamp(0.0, 1.0) * 100.0).round() as u8;
-        let event = echo_core::intent::set_volume(&mut self.state, volume);
-        self.dispatch(event);
-        cx.notify();
-    }
-
-    fn scrub_bounds(&self, target: Scrub) -> Bounds<Pixels> {
-        match target {
+    /// Where `x` falls along the bar being scrubbed, in `0..=1`; `None` before it has a width.
+    fn scrub_fraction(&self, target: Scrub, x: Pixels) -> Option<f32> {
+        let bounds = match target {
             Scrub::Seek => self.seek_bounds.get(),
             Scrub::Volume => self.volume_bounds.get(),
+        };
+        if bounds.size.width <= px(0.0) {
+            return None;
         }
+        Some(((x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0))
     }
 
     pub(crate) fn begin_scrub(&mut self, target: Scrub, x: Pixels, cx: &mut Context<Self>) {
@@ -172,11 +134,9 @@ impl EchoApp {
 
     pub(crate) fn update_scrub(&mut self, x: Pixels, cx: &mut Context<Self>) {
         let Some(target) = self.scrubbing else { return };
-        let bounds = self.scrub_bounds(target);
-        if bounds.size.width <= px(0.0) {
+        let Some(fraction) = self.scrub_fraction(target, x) else {
             return;
-        }
-        let fraction = ((x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0);
+        };
         match target {
             Scrub::Seek => {
                 if self.state.playback.duration_ms > 0
@@ -197,15 +157,19 @@ impl EchoApp {
         let Some(target) = self.scrubbing.take() else {
             return;
         };
-        let bounds = self.scrub_bounds(target);
-        if bounds.size.width <= px(0.0) {
+        let Some(fraction) = self.scrub_fraction(target, x) else {
             cx.notify();
             return;
-        }
-        let fraction = ((x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0);
+        };
         match target {
-            Scrub::Seek => self.seek_to_fraction(fraction, cx),
-            Scrub::Volume => self.set_volume_fraction(fraction, cx),
+            Scrub::Seek => {
+                let target = (self.state.playback.duration_ms as f32 * fraction) as u32;
+                self.run(cx, |state| echo_core::intent::seek_to(state, target));
+            }
+            Scrub::Volume => {
+                let volume = (fraction * 100.0).round() as u8;
+                self.run(cx, |state| echo_core::intent::set_volume(state, volume));
+            }
         }
     }
 

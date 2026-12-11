@@ -1,6 +1,6 @@
 //! The editing model behind [`super::TextField`]: one line of text, a selection and the span an
 //! input method is still composing. Offsets are UTF-8 byte indices kept on grapheme boundaries;
-//! the platform input handler speaks UTF-16, so conversions live here too.
+//! the UTF-16 offsets the platform input handler speaks are mapped in [`super::drawn`].
 
 use std::ops::Range;
 
@@ -53,6 +53,14 @@ impl TextBuffer {
         self.selection = self.text.len()..self.text.len();
         self.reversed = false;
         self.marked = None;
+    }
+
+    /// Takes `text` unless the buffer already holds it, so the caret, selection and any
+    /// composition survive while a mirrored text and the buffer agree.
+    pub(crate) fn follow_text(&mut self, text: &str) {
+        if self.text != text {
+            self.set_text(text);
+        }
     }
 
     pub(crate) fn unmark(&mut self) {
@@ -155,12 +163,14 @@ impl TextBuffer {
     }
 
     /// Replaces `range`, or else the composing text, or else the selection, with `text` and
-    /// leaves the caret after it. This is both typing and committing a composition.
-    pub(crate) fn replace(&mut self, range: Option<Range<usize>>, text: &str) {
+    /// leaves the caret after it. This is both typing and committing a composition. Returns
+    /// whether the text changed: false when nothing went in and nothing was replaced.
+    pub(crate) fn replace(&mut self, range: Option<Range<usize>>, text: &str) -> bool {
         let range = self.edit_range(range);
         self.text.replace_range(range.clone(), text);
         self.move_to(range.start + text.len());
         self.marked = None;
+        !range.is_empty() || !text.is_empty()
     }
 
     /// Like [`Self::replace`], but `text` stays marked as composing. `selected`, relative to
@@ -193,29 +203,6 @@ impl TextBuffer {
         }
         self.replace(None, "");
         true
-    }
-
-    pub(crate) fn text_to_utf16(&self, offset: usize) -> usize {
-        self.text[..self.clamp(offset)].encode_utf16().count()
-    }
-
-    pub(crate) fn text_from_utf16(&self, offset: usize) -> usize {
-        let mut utf16 = 0;
-        for (index, ch) in self.text.char_indices() {
-            if utf16 >= offset {
-                return index;
-            }
-            utf16 += ch.len_utf16();
-        }
-        self.text.len()
-    }
-
-    pub(crate) fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.text_to_utf16(range.start)..self.text_to_utf16(range.end)
-    }
-
-    pub(crate) fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.text_from_utf16(range.start)..self.text_from_utf16(range.end)
     }
 
     fn edit_range(&self, range: Option<Range<usize>>) -> Range<usize> {
@@ -265,6 +252,17 @@ mod tests {
     }
 
     #[test]
+    fn replacing_nothing_with_nothing_is_no_change() {
+        let mut b = buffer("ab");
+        b.move_to(1);
+        assert!(!b.replace(None, ""));
+        assert!(b.replace(None, "x"));
+        b.select_all();
+        assert!(b.replace(None, ""));
+        assert_eq!(b.text(), "");
+    }
+
+    #[test]
     fn backspace_and_delete_step_whole_graphemes() {
         let mut b = buffer("a👩‍👩‍👧b");
         b.move_to("a👩‍👩‍👧".len());
@@ -275,6 +273,32 @@ mod tests {
         b.move_to(0);
         assert!(b.delete_to(b.next_grapheme(b.cursor())));
         assert_eq!(b.text(), "是");
+    }
+
+    #[test]
+    fn steps_land_on_char_boundaries_and_stop_at_the_ends() {
+        let b = buffer("aé中b");
+        let forward: Vec<usize> = std::iter::successors(Some(0), |&at| {
+            let next = b.next_grapheme(at);
+            (next != at).then_some(next)
+        })
+        .collect();
+        assert_eq!(forward, [0, 1, 3, 6, 7]);
+        assert_eq!(b.prev_grapheme(7), 6);
+        assert_eq!(b.prev_grapheme(6), 3);
+        assert_eq!(b.prev_grapheme(3), 1);
+        assert_eq!(b.prev_grapheme(1), 0);
+        assert_eq!(b.prev_grapheme(0), 0);
+    }
+
+    #[test]
+    fn inserting_moves_the_caret_past_the_inserted_bytes() {
+        let mut b = buffer("cd");
+        b.move_to(0);
+        b.replace(None, "ab");
+        assert_eq!((b.text(), b.cursor()), ("abcd", 2));
+        b.replace(None, "é");
+        assert_eq!((b.text(), b.cursor()), ("abécd", 4));
     }
 
     #[test]
@@ -395,12 +419,25 @@ mod tests {
     }
 
     #[test]
-    fn utf16_offsets_round_trip_through_astral_characters() {
-        let b = buffer("a😀周");
-        assert_eq!(b.text_to_utf16("a😀".len()), 3);
-        assert_eq!(b.text_from_utf16(3), "a😀".len());
-        assert_eq!(b.range_from_utf16(&(0..4)), 0..b.text().len());
-        assert_eq!(b.text_from_utf16(99), b.text().len());
+    fn following_the_same_text_keeps_the_caret_and_a_rewrite_moves_it_to_the_end() {
+        let mut b = buffer("newp");
+        b.move_to(1);
+        b.select_to(3);
+        b.follow_text("newp");
+        assert_eq!(b.selection(), 1..3);
+
+        b.replace_and_mark(None, "zh", None);
+        let composing = b.text().to_string();
+        b.follow_text(&composing);
+        assert!(b.marked().is_some());
+
+        b.follow_text("newplaylist");
+        assert_eq!(b.text(), "newplaylist");
+        assert_eq!(b.selection(), 11..11);
+        assert_eq!(b.marked(), None);
+
+        b.follow_text("");
+        assert_eq!((b.text(), b.cursor()), ("", 0));
     }
 
     #[test]
@@ -410,5 +447,12 @@ mod tests {
         assert_eq!(b.cursor(), 0);
         b.replace(Some(1..99), "x");
         assert_eq!(b.text(), "x");
+
+        let mut b = buffer("abc");
+        b.move_to(9);
+        assert_eq!(b.cursor(), 3);
+        let mut b = buffer("é");
+        b.move_to(1);
+        assert_eq!(b.cursor(), 0);
     }
 }

@@ -91,3 +91,12 @@ pub(super) fn shelf_scrollbar(
             .size_full(),
         )
 }
+
+/// The bold heading over a shelf or results section.
+pub(super) fn shelf_title(color: Hsla, text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(18.0))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(color)
+        .child(text.into())
+}

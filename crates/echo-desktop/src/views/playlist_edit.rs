@@ -2,9 +2,7 @@ use super::*;
 use echo_core::intent::{self, PlaylistEditFocus, PlaylistPageAction};
 
 pub fn page_buttons(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyElement {
-    let palette = DesktopPalette::resolve(&app.state.ui.active_theme);
-    let muted = app.state.ui.active_theme.text_muted.gpui(WINDOW_FG());
-    let accent = app.state.ui.active_theme.primary.gpui(WINDOW_FG());
+    let c = app.colors();
     let actions = intent::playlist_page_actions(&app.state);
     div()
         .flex()
@@ -18,7 +16,7 @@ pub fn page_buttons(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyElement {
                     .p_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(move |s| s.bg(palette.wash))
+                    .hover(move |s| s.bg(c.palette.wash))
                     .on_click(cx.listener(
                         |this: &mut EchoApp, event: &gpui::ClickEvent, window, cx| {
                             let size = window.viewport_size();
@@ -38,7 +36,7 @@ pub fn page_buttons(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyElement {
                         svg()
                             .path("icons/more.svg")
                             .size(px(22.0))
-                            .text_color(muted),
+                            .text_color(c.muted),
                     ),
             )
         })
@@ -47,20 +45,16 @@ pub fn page_buttons(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyElement {
                 "page-save",
                 "icons/heart.svg",
                 if intent::page_context_saved(&app.state) {
-                    accent
+                    c.accent
                 } else {
-                    palette.like_dim
+                    c.palette.like_dim
                 },
-                palette.wash,
+                c.palette.wash,
                 cx,
                 |this, cx| {
-                    if let Some(event) = intent::run_playlist_page_action(
-                        &mut this.state,
-                        PlaylistPageAction::ToggleSaved,
-                    ) {
-                        this.dispatch(event);
-                    }
-                    cx.notify();
+                    this.run(cx, |state| {
+                        intent::run_playlist_page_action(state, PlaylistPageAction::ToggleSaved)
+                    });
                 },
             ))
         })
@@ -69,18 +63,18 @@ pub fn page_buttons(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyElement {
 
 pub fn playlist_edit_modal(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyElement {
     let draft = app.state.ui.playlist_edit.as_ref().unwrap();
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let accent = theme.primary.gpui(WINDOW_FG());
-    let surface = theme.surface.gpui(crate::theme::PANEL_BG());
-    let field = |focus, key, value: &str| {
+    let c = app.colors();
+    let field = |focus, key, input: &Entity<crate::text_field::TextField>| {
         div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_xs().text_color(muted).child(tr(&app.state, key)))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(c.muted)
+                    .child(tr(&app.state, key)),
+            )
             .child(
                 div()
                     .id(key)
@@ -94,22 +88,27 @@ pub fn playlist_edit_modal(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyEleme
                     .rounded_md()
                     .border_1()
                     .border_color(if draft.focus == focus {
-                        accent
+                        c.accent
                     } else {
-                        palette.menu_border
+                        c.palette.menu_border
                     })
-                    .bg(palette.wash)
+                    .bg(c.palette.wash)
                     .text_sm()
-                    .text_color(fg)
+                    .text_color(c.fg)
                     .overflow_hidden()
-                    .on_click(cx.listener(move |this: &mut EchoApp, _, window, cx| {
-                        if let Some(d) = this.state.ui.playlist_edit.as_mut() {
-                            d.focus = focus;
-                        }
-                        window.focus(&this.focus_handle, cx);
-                        cx.notify();
-                    }))
-                    .child(div().truncate().child(value.to_string())),
+                    .key_context(crate::SEARCH_CONTEXT)
+                    .on_key_down(cx.listener(EchoApp::handle_playlist_edit_key))
+                    // The draft's focus decides which field holds the keyboard.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this: &mut EchoApp, _, _, cx| {
+                            if let Some(d) = this.state.ui.playlist_edit.as_mut() {
+                                d.focus = focus;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(input.clone()),
             )
     };
     let button = |id: &'static str, key| {
@@ -119,118 +118,99 @@ pub fn playlist_edit_modal(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyEleme
             .py_2()
             .rounded_md()
             .border_1()
-            .border_color(palette.menu_border)
+            .border_color(c.palette.menu_border)
             .text_sm()
             .cursor_pointer()
-            .hover(move |s| s.bg(palette.menu_hover))
+            .hover(move |s| s.bg(c.palette.menu_hover))
             .child(tr(&app.state, key))
     };
-    div()
-        .id("playlist-edit-backdrop")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(cx.listener(|this: &mut EchoApp, _, _, cx| {
-            intent::cancel_playlist_edit(&mut this.state);
-            cx.notify();
-        }))
-        .child(
-            div()
-                .id("playlist-edit-panel")
-                .w(px(440.0))
-                .max_w_full()
-                .p_4()
-                .rounded_lg()
-                .bg(surface)
-                .border_1()
-                .border_color(palette.menu_border)
-                .text_color(fg)
-                .flex()
-                .flex_col()
-                .gap_3()
-                .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+    modal_backdrop("playlist-edit-backdrop", false, cx, |this| {
+        intent::cancel_playlist_edit(&mut this.state)
+    })
+    .occlude()
+    .child(
+        modal_panel("playlist-edit-panel", 440.0, c)
+            .max_w_full()
+            .p_4()
+            .text_color(c.fg)
+            .gap_3()
+            .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(tr(
+                        &app.state,
+                        if draft.id.starts_with("local-playlist:") {
+                            "desktop.menu.rename"
+                        } else {
+                            "desktop.edit_details"
+                        },
+                    )),
+            )
+            .child(field(
+                PlaylistEditFocus::Name,
+                "desktop.name",
+                &app.playlist_fields.name,
+            ))
+            .when(!draft.id.starts_with("local-playlist:"), |el| {
+                el.child(field(
+                    PlaylistEditFocus::Description,
+                    "desktop.description",
+                    &app.playlist_fields.description,
+                ))
                 .child(
-                    div()
-                        .text_lg()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child(tr(
-                            &app.state,
-                            if draft.id.starts_with("local-playlist:") {
-                                "desktop.menu.rename"
-                            } else {
-                                "desktop.edit_details"
+                    div().flex().gap_2().children(
+                        [(true, "desktop.public"), (false, "desktop.private")]
+                            .into_iter()
+                            .map(|(public, key)| {
+                                button(key, key)
+                                    .rounded_full()
+                                    .when(draft.public == public, |el| {
+                                        el.bg(c.palette.menu_selected).text_color(c.accent)
+                                    })
+                                    .on_click(cx.listener(move |this: &mut EchoApp, _, _, cx| {
+                                        if let Some(d) = this.state.ui.playlist_edit.as_mut() {
+                                            d.public = public;
+                                        }
+                                        cx.notify();
+                                    }))
+                            }),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        button("edit-cancel", "desktop.cancel").on_click(cx.listener(
+                            |this: &mut EchoApp, _, _, cx| {
+                                intent::cancel_playlist_edit(&mut this.state);
+                                cx.notify();
                             },
                         )),
-                )
-                .child(field(PlaylistEditFocus::Name, "desktop.name", &draft.name))
-                .when(!draft.id.starts_with("local-playlist:"), |el| {
-                    el.child(field(
-                        PlaylistEditFocus::Description,
-                        "desktop.description",
-                        &draft.description,
-                    ))
-                    .child(
-                        div().flex().gap_2().children(
-                            [(true, "desktop.public"), (false, "desktop.private")]
-                                .into_iter()
-                                .map(|(public, key)| {
-                                    button(key, key)
-                                        .rounded_full()
-                                        .when(draft.public == public, |el| {
-                                            el.bg(palette.menu_selected).text_color(accent)
-                                        })
-                                        .on_click(cx.listener(
-                                            move |this: &mut EchoApp, _, _, cx| {
-                                                if let Some(d) =
-                                                    this.state.ui.playlist_edit.as_mut()
-                                                {
-                                                    d.public = public;
-                                                }
-                                                cx.notify();
-                                            },
-                                        ))
-                                }),
-                        ),
                     )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            button("edit-cancel", "desktop.cancel").on_click(cx.listener(
-                                |this: &mut EchoApp, _, _, cx| {
-                                    intent::cancel_playlist_edit(&mut this.state);
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            button("edit-save", "desktop.save")
-                                .text_color(if draft.name.trim().is_empty() {
-                                    muted
-                                } else {
-                                    accent
-                                })
-                                .on_click(cx.listener(|this: &mut EchoApp, _, _, cx| {
-                                    this.save_playlist_edit(cx)
-                                })),
-                        ),
-                ),
-        )
-        .into_any_element()
+                    .child(
+                        button("edit-save", "desktop.save")
+                            .text_color(if draft.name.trim().is_empty() {
+                                c.muted
+                            } else {
+                                c.accent
+                            })
+                            .on_click(cx.listener(|this: &mut EchoApp, _, _, cx| {
+                                this.save_playlist_edit(cx)
+                            })),
+                    ),
+            ),
+    )
+    .into_any_element()
 }
 
 pub fn playlist_page_menu(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyElement {
     let (position, selected) = app.page_menu.unwrap();
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let surface = theme.surface.gpui(crate::theme::PANEL_BG());
+    let c = app.colors();
     div()
         .id("page-menu-backdrop")
         .absolute()
@@ -241,19 +221,11 @@ pub fn playlist_page_menu(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyElemen
             cx.notify();
         }))
         .child(
-            div()
-                .id("page-menu")
+            popup_panel("page-menu", c)
                 .absolute()
                 .left(position.x)
                 .top(position.y)
                 .w(px(230.0))
-                .rounded_md()
-                .border_1()
-                .border_color(palette.menu_border)
-                .bg(surface)
-                .py_1()
-                .flex()
-                .flex_col()
                 .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                 .children(
                     intent::playlist_page_actions(&app.state)
@@ -275,20 +247,15 @@ pub fn playlist_page_menu(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyElemen
                                     }
                                 }
                             };
-                            div()
-                                .id(index)
+                            // Hover tints the selected item too.
+                            menu_item(index, index == selected, c)
                                 .mx_1()
-                                .px_2()
                                 .py_2()
-                                .rounded_md()
-                                .text_sm()
-                                .text_color(fg)
-                                .when(index == selected, |el| el.bg(palette.menu_selected))
+                                .text_color(c.fg)
                                 .when(action == PlaylistPageAction::Delete, |el| {
-                                    el.border_1().border_color(palette.danger_border)
+                                    el.border_1().border_color(c.palette.danger_border)
                                 })
-                                .hover(move |s| s.bg(palette.menu_hover))
-                                .cursor_pointer()
+                                .hover(move |s| s.bg(c.palette.menu_hover))
                                 .on_click(cx.listener(move |this: &mut EchoApp, _, window, cx| {
                                     this.run_page_action(action, cx);
                                     if this.state.ui.mode == AppMode::Command {

@@ -14,12 +14,6 @@ pub fn settings_modal(
     cx: &mut Context<EchoApp>,
 ) -> impl IntoElement {
     let c = Controls::new(app);
-    let Controls {
-        palette,
-        fg,
-        surface,
-        ..
-    } = c;
     let config = &app.state.ui.library_config;
 
     let mut rows = general_section(&c, config, cx);
@@ -28,69 +22,52 @@ pub fn settings_modal(
     rows.extend(local_section(&c, app, window, cx));
     rows.extend(updates_section(&c, app, config, cx));
 
-    div()
-        .id("settings-backdrop")
-        .absolute()
-        .inset_0()
-        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
-        .flex()
-        .items_center()
-        .justify_center()
-        .occlude()
-        .on_click(cx.listener(|this: &mut EchoApp, _event, _window, cx| {
-            // A click outside first closes an open dropdown, then the sheet.
-            if this.settings_dropdown.take().is_none() {
-                this.settings_open = false;
-            }
-            cx.notify();
-        }))
-        .child(
-            div()
-                .id("settings-panel")
-                .w(px(480.0))
-                // Never taller than the window: the list below takes what is left and scrolls.
-                .max_h(px(580.0).min(window.viewport_size().height - px(32.0)))
-                .rounded_lg()
-                .border_1()
-                .border_color(palette.menu_border)
-                .bg(surface)
-                .p_4()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .on_click(cx.listener(|this: &mut EchoApp, _event, _window, cx| {
-                    if this.settings_dropdown.take().is_some() {
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                }))
-                .child(
-                    // The rule is where scrolled rows disappear, so they never run up
-                    // under the title.
-                    div()
-                        .flex_none()
-                        .pb_3()
-                        .border_b_1()
-                        .border_color(palette.menu_border)
-                        .text_base()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(fg)
-                        .child(c.t("desktop.settings.title")),
-                )
-                .child(
-                    div()
-                        .id("settings-list")
-                        .flex()
-                        .flex_col()
-                        // Sized by its rows, shrinking (and scrolling) once the panel is full.
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&app.settings_scroll)
-                        // One child holding every row: the scroll extent is measured across the list's children and
-                        // skips the first one's top margin, which left the last row short of fully scrolling in.
-                        .child(div().flex_none().flex().flex_col().children(rows)),
-                ),
-        )
+    modal_backdrop("settings-backdrop", true, cx, |this| {
+        // A click outside first closes an open dropdown, then the sheet.
+        if this.settings_dropdown.take().is_none() {
+            this.settings_open = false;
+        }
+    })
+    .occlude()
+    .child(
+        modal_panel("settings-panel", 480.0, c.colors)
+            // Never taller than the window: the list below takes what is left and scrolls.
+            .max_h(px(580.0).min(window.viewport_size().height - px(32.0)))
+            .p_4()
+            .overflow_hidden()
+            .on_click(cx.listener(|this: &mut EchoApp, _event, _window, cx| {
+                if this.settings_dropdown.take().is_some() {
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                // The rule is where scrolled rows disappear, so they never run up
+                // under the title.
+                div()
+                    .flex_none()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(c.colors.palette.menu_border)
+                    .text_base()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(c.colors.fg)
+                    .child(c.t("desktop.settings.title")),
+            )
+            .child(
+                div()
+                    .id("settings-list")
+                    .flex()
+                    .flex_col()
+                    // Sized by its rows, shrinking (and scrolling) once the panel is full.
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&app.settings_scroll)
+                    // One child holding every row: the scroll extent is measured across the list's children and
+                    // skips the first one's top margin, which left the last row short of fully scrolling in.
+                    .child(div().flex_none().flex().flex_col().children(rows)),
+            ),
+    )
 }
 
 fn general_section(
@@ -192,7 +169,7 @@ fn appearance_section(
     config: &echo_core::config::LibraryConfig,
     cx: &mut Context<EchoApp>,
 ) -> Vec<Div> {
-    let palette = c.palette;
+    let palette = c.colors.palette;
     let theme_mode = config
         .theme_mode
         .unwrap_or(echo_core::config::ThemeMode::Auto);
@@ -336,7 +313,7 @@ fn audio_section(
     config: &echo_core::config::LibraryConfig,
     cx: &mut Context<EchoApp>,
 ) -> Vec<Div> {
-    let Controls { palette, fg, .. } = *c;
+    let Colors { palette, fg, .. } = c.colors;
     let bitrate_row = c.row(
         c.t("desktop.settings.quality"),
         None,
@@ -442,20 +419,15 @@ fn local_section(
     window: &Window,
     cx: &mut Context<EchoApp>,
 ) -> Vec<Div> {
-    let Controls {
-        palette,
-        fg,
-        muted,
-        accent,
-        ..
-    } = *c;
-    let path_focused = app.settings_path_focus.is_focused(window);
-    let path_value = app.settings_path_input.clone();
-    let path_unsaved = app.local_folder_unsaved();
+    let path_focused = app.settings_path_field.read(cx).is_focused(window);
+    let path_unsaved = app.local_folder_unsaved(cx);
+    let placeholder = c.t("desktop.settings.folder_empty");
+    let colors = crate::views::text_field_colors(&c.colors);
+    app.settings_path_field
+        .update(cx, |field, _| field.configure(placeholder, colors));
     let local_field = div()
         .id("settings-localpath")
         .key_context(crate::SEARCH_CONTEXT)
-        .track_focus(&app.settings_path_focus)
         .on_key_down(cx.listener(|this: &mut EchoApp, event, window, cx| {
             this.handle_settings_path_key(event, window, cx)
         }))
@@ -468,27 +440,19 @@ fn local_section(
         .rounded_md()
         .border_1()
         .border_color(if path_focused {
-            accent
+            c.colors.accent
         } else {
-            palette.menu_border
+            c.colors.palette.menu_border
         })
         .text_xs()
-        .text_color(if path_value.is_empty() { muted } else { fg })
-        .whitespace_nowrap()
+        .text_color(c.colors.fg)
         .overflow_hidden()
-        .cursor_pointer()
         .on_click(cx.listener(|this: &mut EchoApp, _event, window, cx| {
-            let handle = this.settings_path_focus.clone();
+            let handle = this.settings_path_field.read(cx).focus_handle();
             window.focus(&handle, cx);
             cx.notify();
         }))
-        .child(SharedString::from(if path_focused {
-            crate::text_with_cursor(&path_value, app.settings_path_cursor)
-        } else if path_value.is_empty() {
-            c.t("desktop.settings.folder_empty").to_string()
-        } else {
-            path_value
-        }));
+        .child(app.settings_path_field.clone());
     let local_row = div()
         .flex()
         .flex_row()
@@ -509,7 +473,7 @@ fn local_section(
                 false,
             )
             .cursor_pointer()
-            .hover(move |style| style.bg(palette.menu_hover))
+            .hover(move |style| style.bg(c.colors.palette.menu_hover))
             .on_click(cx.listener(|this: &mut EchoApp, _event, window, cx| {
                 this.apply_or_rescan_local_folder(window, cx);
             })),
@@ -526,7 +490,7 @@ fn updates_section(
     config: &echo_core::config::LibraryConfig,
     cx: &mut Context<EchoApp>,
 ) -> Vec<Div> {
-    let Controls { palette, muted, .. } = *c;
+    let Colors { palette, muted, .. } = c.colors;
     let version_row = c.row(
         c.t("desktop.settings.updates.version"),
         None,
@@ -645,24 +609,15 @@ fn with_current(offered: &[usize], current: usize) -> Vec<usize> {
 /// The colours and building blocks every settings row is made of.
 #[derive(Clone, Copy)]
 struct Controls<'a> {
-    palette: DesktopPalette,
-    fg: Hsla,
-    muted: Hsla,
-    surface: Hsla,
-    accent: Hsla,
+    colors: Colors,
     open_dropdown: Option<&'static str>,
     language: &'a str,
 }
 
 impl<'a> Controls<'a> {
     fn new(app: &'a EchoApp) -> Self {
-        let theme = &app.state.ui.active_theme;
         Self {
-            palette: DesktopPalette::resolve(theme),
-            fg: theme.text.gpui(WINDOW_FG()),
-            muted: theme.text_muted.gpui(WINDOW_FG()),
-            surface: theme.surface.gpui(crate::theme::PANEL_BG()),
-            accent: theme.primary.gpui(WINDOW_FG()),
+            colors: app.colors(),
             open_dropdown: app.settings_dropdown,
             language: &app.state.ui.library_config.language,
         }
@@ -681,7 +636,7 @@ impl<'a> Controls<'a> {
         enabled: bool,
         control: AnyElement,
     ) -> Div {
-        let Self { fg, muted, .. } = *self;
+        let Colors { fg, muted, .. } = self.colors;
         div()
             .flex()
             .flex_row()
@@ -706,7 +661,7 @@ impl<'a> Controls<'a> {
 
     /// A section title over a rule, with an optional note that applies to the whole section.
     fn heading(&self, label: SharedString, note: Option<SharedString>) -> Div {
-        let Self { palette, muted, .. } = *self;
+        let Colors { palette, muted, .. } = self.colors;
         div()
             .flex()
             .flex_row()
@@ -738,13 +693,6 @@ impl<'a> Controls<'a> {
         change: SettingChange,
         cx: &mut Context<EchoApp>,
     ) -> AnyElement {
-        let Self {
-            palette,
-            muted,
-            surface,
-            accent,
-            ..
-        } = *self;
         div()
             .id(id)
             .flex_none()
@@ -756,17 +704,20 @@ impl<'a> Controls<'a> {
             .flex_row()
             .items_center()
             .when(on, |el| el.justify_end())
-            .bg(if on { accent } else { palette.menu_border })
+            .bg(if on {
+                self.colors.accent
+            } else {
+                self.colors.palette.menu_border
+            })
             .cursor_pointer()
             .on_click(cx.listener(move |this: &mut EchoApp, _event, _window, cx| {
                 change.apply(this, cx);
             }))
-            .child(
-                div()
-                    .size(px(16.0))
-                    .rounded_full()
-                    .bg(if on { surface } else { muted }),
-            )
+            .child(div().size(px(16.0)).rounded_full().bg(if on {
+                self.colors.surface
+            } else {
+                self.colors.muted
+            }))
             .into_any_element()
     }
 
@@ -777,48 +728,17 @@ impl<'a> Controls<'a> {
         options: Vec<(SharedString, String, bool)>,
         cx: &mut Context<EchoApp>,
     ) -> AnyElement {
-        let Self {
-            palette, fg, muted, ..
-        } = *self;
-        div()
+        let segments = options
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (label, cmd, active))| {
+                let click = move |this: &mut EchoApp, cx: &mut Context<EchoApp>| {
+                    this.run_setting(cmd.clone(), cx)
+                };
+                (format!("{id}-{ix}").into(), label, active, click)
+            });
+        segmented_control(self.colors, segments, cx)
             .id(id)
-            .flex_none()
-            .h(px(CONTROL_HEIGHT))
-            .flex()
-            .flex_row()
-            .rounded_md()
-            .border_1()
-            .border_color(palette.menu_border)
-            .overflow_hidden()
-            .children(
-                options
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, (label, cmd, active))| {
-                        div()
-                            .id(SharedString::from(format!("{id}-{ix}")))
-                            .h_full()
-                            .px_3()
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(if active { fg } else { muted })
-                            .when(ix > 0, |el| {
-                                el.border_l_1().border_color(palette.menu_border)
-                            })
-                            .when(active, |el| el.bg(palette.menu_selected))
-                            .when(!active, |el| {
-                                el.cursor_pointer()
-                                    .hover(move |style| style.bg(palette.menu_hover))
-                            })
-                            .on_click(cx.listener(
-                                move |this: &mut EchoApp, _event, _window, cx| {
-                                    this.run_setting(cmd.clone(), cx);
-                                },
-                            ))
-                            .child(label)
-                    }),
-            )
             .into_any_element()
     }
 
@@ -831,14 +751,6 @@ impl<'a> Controls<'a> {
         enabled: bool,
         cx: &mut Context<EchoApp>,
     ) -> AnyElement {
-        let Self {
-            palette,
-            fg,
-            muted,
-            surface,
-            accent,
-            ..
-        } = *self;
         let current = options
             .iter()
             .find(|option| option.2)
@@ -856,10 +768,14 @@ impl<'a> Controls<'a> {
                         .py_1()
                         .rounded_sm()
                         .text_xs()
-                        .text_color(if active { accent } else { fg })
-                        .when(active, |el| el.bg(palette.menu_selected))
+                        .text_color(if active {
+                            self.colors.accent
+                        } else {
+                            self.colors.fg
+                        })
+                        .when(active, |el| el.bg(self.colors.palette.menu_selected))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(palette.menu_hover))
+                        .hover(move |style| style.bg(self.colors.palette.menu_hover))
                         .on_click(cx.listener(move |this: &mut EchoApp, _event, _window, cx| {
                             this.settings_dropdown = None;
                             change.apply(this, cx);
@@ -884,8 +800,8 @@ impl<'a> Controls<'a> {
                                 .flex_col()
                                 .rounded_md()
                                 .border_1()
-                                .border_color(palette.menu_border)
-                                .bg(surface)
+                                .border_color(self.colors.palette.menu_border)
+                                .bg(self.colors.surface)
                                 .shadow_md()
                                 .on_click(
                                     cx.listener(|_this, _event, _window, cx| cx.stop_propagation()),
@@ -913,12 +829,16 @@ impl<'a> Controls<'a> {
                     .gap_2()
                     .rounded_md()
                     .border_1()
-                    .border_color(if is_open { accent } else { palette.menu_border })
+                    .border_color(if is_open {
+                        self.colors.accent
+                    } else {
+                        self.colors.palette.menu_border
+                    })
                     .text_xs()
-                    .text_color(fg)
+                    .text_color(self.colors.fg)
                     .when(enabled, |el| {
                         el.cursor_pointer()
-                            .hover(move |style| style.bg(palette.menu_hover))
+                            .hover(move |style| style.bg(self.colors.palette.menu_hover))
                             .on_click(cx.listener(
                                 move |this: &mut EchoApp, _event, _window, cx| {
                                     this.settings_dropdown =
@@ -934,7 +854,7 @@ impl<'a> Controls<'a> {
                         svg()
                             .path("icons/arrow-down.svg")
                             .size(px(8.0))
-                            .text_color(muted),
+                            .text_color(self.colors.muted),
                     ),
             )
             .when_some(menu, |el, menu| el.child(menu))
@@ -943,12 +863,6 @@ impl<'a> Controls<'a> {
 
     /// A plain push button; the caller adds the click. `strong` accents the one that matters.
     fn button(&self, id: &'static str, label: SharedString, strong: bool) -> Stateful<Div> {
-        let Self {
-            palette,
-            fg,
-            accent,
-            ..
-        } = *self;
         div()
             .id(id)
             .flex_none()
@@ -958,9 +872,17 @@ impl<'a> Controls<'a> {
             .items_center()
             .rounded_md()
             .border_1()
-            .border_color(if strong { accent } else { palette.menu_border })
+            .border_color(if strong {
+                self.colors.accent
+            } else {
+                self.colors.palette.menu_border
+            })
             .text_xs()
-            .text_color(if strong { accent } else { fg })
+            .text_color(if strong {
+                self.colors.accent
+            } else {
+                self.colors.fg
+            })
             .child(label)
     }
 }

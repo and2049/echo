@@ -1,20 +1,21 @@
 use super::*;
 
-pub const SORT_OPTIONS: &[(&str, &str)] = &[
-    ("desktop.sort.original", "original"),
-    ("desktop.sort.title", "title"),
-    ("ui.artist", "artist"),
-    ("ui.album", "album"),
-    ("ui.duration", "duration"),
-    ("desktop.sort.added", "added"),
-    ("desktop.context.added_by", "addedby"),
-    ("desktop.sort.reverse", "reverse"),
-];
+pub const SORT_OPTIONS: &[(&str, &str, Option<echo_core::app::TrackSort>)] = {
+    use echo_core::app::TrackSort as Sort;
+    &[
+        ("desktop.sort.original", "original", Some(Sort::Original)),
+        ("desktop.sort.title", "title", Some(Sort::Title)),
+        ("ui.artist", "artist", Some(Sort::Artist)),
+        ("ui.album", "album", Some(Sort::Album)),
+        ("ui.duration", "duration", Some(Sort::Duration)),
+        ("desktop.sort.added", "added", Some(Sort::Added)),
+        ("desktop.context.added_by", "addedby", Some(Sort::AddedBy)),
+        ("desktop.sort.reverse", "reverse", None),
+    ]
+};
 
 fn sort_button(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement {
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let muted = theme.text_muted.gpui(WINDOW_FG());
+    let Colors { palette, muted, .. } = app.colors();
     div()
         .on_mouse_down(
             MouseButton::Left,
@@ -38,11 +39,7 @@ fn sort_button(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement
 
 /// The sort picker, anchored under the track-list header's sort button.
 pub fn sort_menu(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement {
-    let theme = &app.state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let surface = theme.surface.gpui(crate::theme::PANEL_BG());
-    let accent = theme.primary.gpui(WINDOW_FG());
+    let c = app.colors();
     let active = app.state.ui.track_sort;
     let selected = app.sort_menu_index;
 
@@ -56,48 +53,30 @@ pub fn sort_menu(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEleme
             cx.notify();
         }))
         .child(
-            div()
-                .id("sort-menu")
+            popup_panel("sort-menu", c)
                 .absolute()
                 .right(px(16.0))
                 .top(px(app.sort_menu_top))
                 .w(px(180.0))
-                .rounded_md()
-                .border_1()
-                .border_color(palette.menu_border)
-                .bg(surface)
-                .py_1()
-                .flex()
-                .flex_col()
                 .overflow_hidden()
                 .on_click(cx.listener(|_this, _event, _window, cx| cx.stop_propagation()))
                 .children(
                     SORT_OPTIONS
                         .iter()
                         .enumerate()
-                        .map(|(ix, (label_key, arg))| {
+                        .map(|(ix, (label_key, arg, sort))| {
                             let label = tr(&app.state, label_key);
                             // `reverse` flips the current order rather than naming one, so it never
                             // shows the active marker.
-                            let is_active = *arg != "reverse" && crate::sort_arg(active) == *arg;
+                            let is_active = *sort == Some(active);
                             let is_selected = ix == selected;
-                            div()
-                                .id(*arg)
+                            menu_item(*arg, is_selected, c)
                                 .mx_1()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
                                 .flex()
                                 .flex_row()
                                 .items_center()
                                 .justify_between()
-                                .text_sm()
-                                .text_color(if is_active { accent } else { fg })
-                                .when(is_selected, |el| el.bg(palette.menu_selected))
-                                .when(!is_selected, |el| {
-                                    el.hover(move |style| style.bg(palette.menu_hover))
-                                })
-                                .cursor_pointer()
+                                .text_color(if is_active { c.accent } else { c.fg })
                                 .on_click(cx.listener(
                                     move |this: &mut EchoApp, _event, _window, cx| {
                                         this.apply_sort(arg, cx);
@@ -105,7 +84,7 @@ pub fn sort_menu(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEleme
                                 ))
                                 .child(label)
                                 .when(is_active, |el| {
-                                    el.child(div().flex_none().text_color(accent).child("●"))
+                                    el.child(div().flex_none().text_color(c.accent).child("●"))
                                 })
                         }),
                 ),
@@ -114,9 +93,11 @@ pub fn sort_menu(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEleme
 
 #[derive(Clone, Copy)]
 struct TrackColumns {
+    /// Off on album pages, where every row shares the album in the header.
     album: bool,
     added_by: bool,
     date: bool,
+    /// Off inside Liked Songs, where every track is liked.
     heart: bool,
 }
 
@@ -142,37 +123,29 @@ fn context_hero(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElemen
     use echo_core::context_details::header_summary;
     let state = &app.state;
     let context = state.data.active_tracklist_context.as_ref().unwrap();
+    let no_details = echo_core::context_details::ContextDetails::default();
     let details = state
         .data
         .active_context_details
-        .clone()
-        .unwrap_or_default();
-    let theme = &state.ui.active_theme;
-    let palette = DesktopPalette::resolve(theme);
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let accent = theme.primary.gpui(WINDOW_FG());
-    let background = theme.background.gpui(crate::theme::WINDOW_BG());
+        .as_ref()
+        .unwrap_or(&no_details);
+    let c = app.colors();
     let label = tr(state, details.label_key(context));
     let title = SharedString::from(context.title.clone());
+    let description = details.description.clone();
     let summary = SharedString::from(header_summary(
         context,
-        &details,
+        details,
         &state.data.tracks,
         &|key| tr(state, key).to_string(),
     ));
     let playing = echo_core::intent::active_context_is_playing(state) && state.playback.is_playing;
     let shuffled =
         echo_core::intent::active_context_is_playing(state) && state.playback.is_shuffled;
-    let cover = state
-        .ui
-        .active_library_header_image
-        .clone()
-        .and_then(|artwork| app.images.get(&artwork));
     let image_url = context.image_url.clone();
-    let cover = match cover {
+    let cover = match app.header_cover() {
         Some(image) => cover_image(image, 160.0, 6.0).into_any_element(),
-        None => thumb_element(app, image_url.as_deref(), 160.0, false, muted),
+        None => thumb_element(app, image_url.as_deref(), 160.0, false),
     };
     div()
         .flex_none()
@@ -192,7 +165,7 @@ fn context_hero(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElemen
                     .child(
                         div()
                             .text_xs()
-                            .text_color(muted)
+                            .text_color(c.muted)
                             .child(SharedString::from(label.to_uppercase())),
                     )
                     .child(
@@ -200,19 +173,25 @@ fn context_hero(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElemen
                             .text_size(px(32.0))
                             .font_weight(gpui::FontWeight::BOLD)
                             .line_clamp(2)
-                            .text_color(fg)
+                            .text_color(c.fg)
                             .child(title),
                     )
-                    .when_some(details.description, |el, description| {
+                    .when_some(description, |el, description| {
                         el.child(
                             div()
                                 .text_sm()
-                                .text_color(muted)
+                                .text_color(c.muted)
                                 .truncate()
                                 .child(SharedString::from(description)),
                         )
                     })
-                    .child(div().text_xs().text_color(muted).truncate().child(summary)),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c.muted)
+                            .truncate()
+                            .child(summary),
+                    ),
             ),
         )
         .child(
@@ -226,18 +205,13 @@ fn context_hero(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElemen
                         .id("context-play")
                         .size(px(48.0))
                         .rounded_full()
-                        .bg(accent)
+                        .bg(c.accent)
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
                         .on_click(cx.listener(|this: &mut EchoApp, _, _, cx| {
-                            if let Some(event) =
-                                echo_core::intent::play_context_from_header(&mut this.state)
-                            {
-                                this.dispatch(event);
-                            }
-                            cx.notify();
+                            this.run(cx, echo_core::intent::play_context_from_header);
                         }))
                         .child(
                             svg()
@@ -247,14 +221,14 @@ fn context_hero(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElemen
                                     "icons/play.svg"
                                 })
                                 .size(px(24.0))
-                                .text_color(background),
+                                .text_color(c.background),
                         ),
                 )
                 .child(crate::icon_button(
                     "context-shuffle",
                     "icons/shuffle.svg",
-                    if shuffled { accent } else { muted },
-                    palette.wash,
+                    if shuffled { c.accent } else { c.muted },
+                    c.palette.wash,
                     cx,
                     |this, cx| {
                         for event in echo_core::intent::toggle_context_shuffle(&mut this.state) {
@@ -275,8 +249,7 @@ fn track_column_headers(
     cx: &mut Context<EchoApp>,
 ) -> impl IntoElement {
     use echo_core::app::TrackSort;
-    let palette = DesktopPalette::resolve(&app.state.ui.active_theme);
-    let muted = app.state.ui.active_theme.text_muted.gpui(WINDOW_FG());
+    let Colors { palette, muted, .. } = app.colors();
     let cell = |sort, label: SharedString, width: Option<f32>, grow: f32| {
         div()
             .id(SharedString::from(format!("column-{sort:?}")))
@@ -410,10 +383,7 @@ fn track_index_cell(
         .items_center()
         .on_click(cx.listener(move |this: &mut EchoApp, _, _, cx| {
             cx.stop_propagation();
-            if let Some(event) = echo_core::intent::play_track_at(&mut this.state, ix) {
-                this.dispatch(event);
-            }
-            cx.notify();
+            this.run(cx, |state| echo_core::intent::play_track_at(state, ix));
         }))
         .child(
             div()
@@ -441,7 +411,7 @@ pub(super) fn track_list(
     window: &mut Window,
     cx: &mut Context<EchoApp>,
 ) -> impl IntoElement {
-    let muted = app.state.ui.active_theme.text_muted.gpui(WINDOW_FG());
+    let muted = app.colors().muted;
     let wide = app.main_content_width(window) >= 640.0;
     let hero = wide
         && app
@@ -467,14 +437,7 @@ pub(super) fn track_list(
         })
         .child(track_column_headers(app, columns, cx))
         .child(if loading {
-            div()
-                .flex_grow(1.0)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(muted)
-                .child(tr(&app.state, "desktop.loading"))
-                .into_any_element()
+            centered_note(muted, tr(&app.state, "desktop.loading"))
         } else {
             uniform_list(
                 "track-rows",
@@ -508,9 +471,7 @@ pub(super) fn track_list(
 
 /// The compact page header: cover, title and author, and the page's buttons.
 fn track_page_header(app: &mut EchoApp, wide: bool, cx: &mut Context<EchoApp>) -> Div {
-    let theme = &app.state.ui.active_theme;
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
+    let Colors { fg, muted, .. } = app.colors();
     let (context_title, context_author) = app
         .state
         .data
@@ -519,12 +480,7 @@ fn track_page_header(app: &mut EchoApp, wide: bool, cx: &mut Context<EchoApp>) -
         .map(|context| (context.title.clone(), context.subtitle.clone()))
         .unwrap_or_default();
 
-    let header_image = app
-        .state
-        .ui
-        .active_library_header_image
-        .clone()
-        .and_then(|artwork| app.images.get(&artwork));
+    let header_image = app.header_cover();
     let is_top_tracks = app
         .state
         .data
@@ -577,15 +533,11 @@ fn track_rows(
     columns: TrackColumns,
     cx: &mut Context<EchoApp>,
 ) -> Vec<Div> {
-    let theme = &this.state.ui.active_theme;
-    let fg = theme.text.gpui(WINDOW_FG());
-    let muted = theme.text_muted.gpui(WINDOW_FG());
-    let accent = theme.primary.gpui(WINDOW_FG());
-    let palette = DesktopPalette::resolve(theme);
+    let c = this.colors();
     let selected_bg = if this.state.ui.active_view == ActiveView::TrackList {
-        palette.row_selected
+        c.palette.row_selected
     } else {
-        palette.row_hover
+        c.palette.row_hover
     };
     let selected = this.state.ui.selected_track_index;
     let visual = visual_range_in(&this.state, ActiveView::TrackList);
@@ -597,22 +549,6 @@ fn track_rows(
         .as_ref()
         .map(|context| context.id.clone());
     let playing_id = this.state.playback.playing_track_id.clone();
-    let secondary = theme.secondary.gpui(WINDOW_FG());
-    // On an album page every row shares the album in the header, so the
-    // column carries no information.
-    let in_album = this
-        .state
-        .data
-        .active_tracklist_context
-        .as_ref()
-        .is_some_and(|context| context.is_album());
-    // Inside Liked Songs every track is liked, so the hearts say nothing.
-    let in_liked_songs = this
-        .state
-        .data
-        .active_tracklist_context
-        .as_ref()
-        .is_some_and(|context| context.id == "LIKED_SONGS");
     // Rows are drag-reorderable only where a reorder can be applied: a
     // playlist the user can modify, shown in original order.
     let reorderable = this.state.ui.track_sort == echo_core::app::TrackSort::Original
@@ -623,16 +559,20 @@ fn track_rows(
             .active_tracklist_context
             .as_ref()
             .is_some_and(|context| context.can_modify_playlist(this.state.data.user_id.as_ref()));
-    let drag_colors = DragColors::resolve(theme);
+    let drag_colors = this.colors();
+    let drags = RowDrags::new(&this.state, ActiveView::TrackList);
+    let now = columns.date.then(|| std::time::SystemTime::now().into());
 
     let rows = range
         .map(|ix| {
-            let track = this.state.data.tracks[ix].clone();
-            let thumb = thumb_element(this, track.image_url.as_deref(), 32.0, false, muted);
-            let is_liked = this.state.data.liked_tracks.contains(&track.id);
+            let image_url = this.state.data.tracks[ix].image_url.clone();
+            let thumb = thumb_element(this, image_url.as_deref(), 32.0, false);
+            let payload = drags.payload(this, ix, this.state.data.tracks[ix].clone());
+            let app = &*this;
+            let track = &app.state.data.tracks[ix];
+            let is_liked = app.state.data.liked_tracks.contains(&track.id);
             let is_playing = playing_id.as_deref() == Some(track.id.as_str());
-            let title_color = if is_playing { accent } else { fg };
-            let payload = drag_payload(this, ActiveView::TrackList, ix, &track);
+            let title_color = if is_playing { c.accent } else { c.fg };
             let over_context = context_id.clone();
             let drop_context = context_id.clone();
 
@@ -641,7 +581,7 @@ fn track_rows(
                 TRACK_PILL,
                 row_marked(ix, selected, visual, &picked),
                 selected_bg,
-                palette.row_hover,
+                c.palette.row_hover,
                 |row| {
                     row.gap_3()
                         .group("track-row")
@@ -651,32 +591,27 @@ fn track_rows(
                         .when(reorderable, |row| {
                             row.drag_over::<DraggedTracks>(move |style, drag, _, _| {
                                 if drag.source_context == over_context {
-                                    style.bg(palette.drag_target)
+                                    style.bg(c.palette.drag_target)
                                 } else {
-                                    style.border_t_2().border_color(accent)
+                                    style.border_t_2().border_color(c.accent)
                                 }
                             })
-                            .on_drop(
-                                cx.listener(
-                                    move |this: &mut EchoApp, drag: &DraggedTracks, _window, cx| {
-                                        let same_list = drag.source_context == drop_context;
-                                        if same_list && drag.tracks.len() > 1 {
-                                            return;
-                                        }
-                                        if let Some(event) =
-                                            echo_core::intent::drop_tracks_in_tracklist(
-                                                &mut this.state,
-                                                drag.tracks.clone(),
-                                                same_list.then_some(drag.from_row),
-                                                Some(ix),
-                                            )
-                                        {
-                                            this.dispatch(event);
-                                        }
-                                        cx.notify();
-                                    },
-                                ),
-                            )
+                            .on_drop(cx.listener(
+                                move |this: &mut EchoApp, drag: &DraggedTracks, _window, cx| {
+                                    let same_list = drag.source_context == drop_context;
+                                    if same_list && drag.tracks.len() > 1 {
+                                        return;
+                                    }
+                                    this.run(cx, |state| {
+                                        echo_core::intent::drop_tracks_in_tracklist(
+                                            state,
+                                            drag.tracks.to_vec(),
+                                            same_list.then_some(drag.from_row),
+                                            Some(ix),
+                                        )
+                                    });
+                                },
+                            ))
                         })
                         .on_click(cx.listener(
                             move |this: &mut EchoApp, event: &gpui::ClickEvent, _window, cx| {
@@ -692,7 +627,7 @@ fn track_rows(
                             ),
                         )
                         .child(track_index_cell(
-                            this, ix, selected, is_playing, accent, muted, cx,
+                            app, ix, selected, is_playing, c.accent, c.muted, cx,
                         ))
                         .child(
                             div()
@@ -711,9 +646,7 @@ fn track_rows(
                                         .flex_col()
                                         .child(
                                             div()
-                                                .overflow_hidden()
-                                                .text_ellipsis()
-                                                .whitespace_nowrap()
+                                                .truncate()
                                                 .text_color(title_color)
                                                 .child(SharedString::from(track.name.clone())),
                                         )
@@ -730,30 +663,28 @@ fn track_rows(
                                                             .flex_none()
                                                             .rounded_sm()
                                                             .border_1()
-                                                            .border_color(muted)
+                                                            .border_color(c.muted)
                                                             .px(px(2.0))
                                                             .text_size(px(10.0))
-                                                            .text_color(muted)
+                                                            .text_color(c.muted)
                                                             .child(tr(
-                                                                &this.state,
+                                                                &app.state,
                                                                 "desktop.context.explicit",
                                                             )),
                                                     )
                                                 })
-                                                .child(track_artist_cell(ix, &track, muted, cx)),
+                                                .child(track_artist_cell(ix, track, c.muted, cx)),
                                         ),
                                 ),
                         )
-                        .when(!in_album, |row| {
+                        .when(columns.album, |row| {
                             row.child(
                                 div()
                                     .id(("track-album", ix))
                                     .flex_grow(1.5)
                                     .flex_basis(px(0.0))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .text_color(muted)
+                                    .truncate()
+                                    .text_color(c.muted)
                                     .cursor_pointer()
                                     .hover(|style| style.underline())
                                     .on_click(cx.listener(
@@ -778,50 +709,32 @@ fn track_rows(
                         })
                         .when(columns.added_by, |row| {
                             row.child(
-                                div()
-                                    .flex_grow(1.0)
-                                    .flex_basis(px(0.0))
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(muted)
-                                    .child(SharedString::from(
-                                        track.added_by.clone().unwrap_or_default(),
-                                    )),
+                                text_cell(1.0, c.muted, track.added_by.clone().unwrap_or_default())
+                                    .min_w_0(),
                             )
                         })
-                        .when(columns.date, |row| {
+                        .when_some(now, |row, now| {
                             row.child(
-                                div()
-                                    .flex_grow(1.0)
-                                    .flex_basis(px(0.0))
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(muted)
-                                    .child(SharedString::from(
-                                        echo_core::context_details::format_added_at_with(
-                                            std::time::SystemTime::now().into(),
-                                            track.added_at.as_deref().unwrap_or_default(),
-                                            &|key| tr(&this.state, key).to_string(),
-                                        ),
-                                    )),
+                                text_cell(
+                                    1.0,
+                                    c.muted,
+                                    echo_core::context_details::format_added_at_with(
+                                        now,
+                                        track.added_at.as_deref().unwrap_or_default(),
+                                        &|key| tr(&app.state, key).to_string(),
+                                    ),
+                                )
+                                .min_w_0(),
                             )
                         })
-                        .when(!in_liked_songs, |row| {
-                            row.child(liked_cell(
-                                "tracks",
-                                ix,
-                                track.id.clone(),
-                                is_liked,
-                                secondary,
-                                palette,
-                                cx,
-                            ))
+                        .when(columns.heart, |row| {
+                            row.child(liked_cell("tracks", ix, track.id.clone(), is_liked, c, cx))
                         })
                         .child(
                             div()
                                 .flex_none()
                                 .w(px(48.0))
-                                .text_color(muted)
+                                .text_color(c.muted)
                                 .child(SharedString::from(format_time(track.duration_ms))),
                         )
                 },
@@ -851,12 +764,11 @@ fn click_track_row(
         return;
     }
     this.state.ui.selected_track_index = ix;
-    if event.click_count() >= 2
-        && let Some(event) = echo_core::intent::play_track_at(&mut this.state, ix)
-    {
-        this.dispatch(event);
-    }
-    cx.notify();
+    this.run(cx, |state| {
+        (event.click_count() >= 2)
+            .then(|| echo_core::intent::play_track_at(state, ix))
+            .flatten()
+    });
 }
 
 fn open_track_row_menu(
@@ -866,16 +778,7 @@ fn open_track_row_menu(
     cx: &mut Context<EchoApp>,
 ) {
     this.state.ui.selected_track_index = ix;
-    this.context_menu = None;
-    if let Some(ctx) = this.action_target() {
-        this.track_menu = Some(crate::TrackMenuState {
-            ctx,
-            position: Some(position),
-            selected: 0,
-            submenu: None,
-        });
-    }
-    cx.notify();
+    this.open_track_menu(None, position, cx);
 }
 
 /// The row's artist credits, each one linking to its artist page.
@@ -950,13 +853,12 @@ fn drop_tracks_at_end(this: &mut EchoApp, drag: &DraggedTracks, cx: &mut Context
     if same_list && drag.tracks.len() > 1 {
         return;
     }
-    if let Some(event) = echo_core::intent::drop_tracks_in_tracklist(
-        &mut this.state,
-        drag.tracks.clone(),
-        same_list.then_some(drag.from_row),
-        None,
-    ) {
-        this.dispatch(event);
-    }
-    cx.notify();
+    this.run(cx, |state| {
+        echo_core::intent::drop_tracks_in_tracklist(
+            state,
+            drag.tracks.to_vec(),
+            same_list.then_some(drag.from_row),
+            None,
+        )
+    });
 }
