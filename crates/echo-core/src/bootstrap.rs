@@ -35,23 +35,24 @@ pub fn init() -> Bootstrap {
 
     let config = AppConfig::load();
     let mut state = AppState::new();
-    let cache = AppConfig::load_cache();
-    state.data.liked_tracks = cache.liked_tracks.clone();
-    if let Some(playlists) = cache.get_playlists() {
-        state.data.playlists = playlists;
-        state.compute_library_view();
-    }
-    if let Some(albums) = cache.get_saved_albums() {
-        state.data.saved_albums = albums;
-    }
-    if config.library.top_items_range == crate::models::TopItemsRange::Medium {
-        state.data.top_tracks = stale_value(&cache.top_tracks).unwrap_or_default();
-        state.data.top_artists = stale_value(&cache.top_artists).unwrap_or_default();
-    }
-    state.data.recently_played = stale_value(&cache.recently_played).unwrap_or_default();
-    state.data.followed_artists = stale_value(&cache.followed_artists).unwrap_or_default();
-    state.data.whats_new = stale_value(&cache.whats_new).unwrap_or_default();
-    state.data.recent_contexts = crate::home::stale_recent_contexts(&cache);
+    AppConfig::with_cache(|cache| {
+        state.data.liked_tracks = cache.liked_tracks.clone();
+        if let Some(playlists) = cache.get_playlists() {
+            state.data.playlists = playlists;
+            state.compute_library_view();
+        }
+        if let Some(albums) = cache.get_saved_albums() {
+            state.data.saved_albums = albums;
+        }
+        if config.library.top_items_range == crate::models::TopItemsRange::Medium {
+            state.data.top_tracks = stale_value(&cache.top_tracks).unwrap_or_default();
+            state.data.top_artists = stale_value(&cache.top_artists).unwrap_or_default();
+        }
+        state.data.recently_played = stale_value(&cache.recently_played).unwrap_or_default();
+        state.data.followed_artists = stale_value(&cache.followed_artists).unwrap_or_default();
+        state.data.whats_new = stale_value(&cache.whats_new).unwrap_or_default();
+        state.data.recent_contexts = crate::home::stale_recent_contexts(cache);
+    });
     state.data.play_history = crate::history::load();
     crate::history::rebuild_recent(&mut state);
     state.ui.library_config = config.library.clone();

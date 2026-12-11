@@ -261,7 +261,6 @@ pub fn stage_playlist_add_at(
     if tracks.is_empty() {
         return None;
     }
-    let cache = crate::config::AppConfig::load_cache();
     let existing = if state
         .data
         .active_tracklist_context
@@ -275,12 +274,14 @@ pub fn stage_playlist_add_at(
             .local_playlists
             .tracks_for_playlist(&playlist.id, &state.data.local_library)
     } else {
-        cache
-            .context_tracks
-            .values()
-            .find(|entry| entry.value.context.id == playlist.id)
-            .map(|entry| entry.value.tracks.clone())
-            .unwrap_or_default()
+        crate::config::AppConfig::with_cache(|cache| {
+            cache
+                .context_tracks
+                .values()
+                .find(|entry| entry.value.context.id == playlist.id)
+                .map(|entry| entry.value.tracks.clone())
+        })
+        .unwrap_or_default()
     };
     let duplicates = find_duplicates(&tracks, &existing);
     if !duplicates.is_empty() {

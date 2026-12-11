@@ -791,6 +791,11 @@ fn main() {
         // (Start Menu, desktop shortcut, raw exe) groups onto the same pinned button.
         cx.set_app_identity("com.echo.app", "echo");
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_app_quit(|_| {
+            echo_core::config::AppConfig::flush_cache();
+            async {}
+        })
+        .detach();
         bind_platform_keys(cx);
         bind_keys(cx);
         let (tray_tx, tray_rx) = tokio::sync::mpsc::unbounded_channel();

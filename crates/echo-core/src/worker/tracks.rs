@@ -63,7 +63,7 @@ async fn load_album_tracks(
     policy: ContextTrackCachePolicy,
 ) {
     if policy == ContextTrackCachePolicy::UseCache
-        && let Some(entry) = AppConfig::load_cache().get_context_tracks_entry(&context)
+        && let Some(entry) = AppConfig::context_tracks_entry(&context)
     {
         let needs_refresh = CacheData::context_tracks_need_refresh(&entry);
         let cached = entry.value;

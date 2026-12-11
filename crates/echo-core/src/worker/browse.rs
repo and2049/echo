@@ -49,7 +49,7 @@ pub fn spawn_top_tracks(
         let _request = request;
         let api = api.third_party_only();
         let restored = range == crate::models::TopItemsRange::Medium
-            && crate::config::AppConfig::load_cache().top_tracks.is_some();
+            && crate::config::AppConfig::with_cache(|cache| cache.top_tracks.is_some());
         let first_page_tx = tx.clone();
         let on_first_page = |page: &[crate::models::Track]| {
             if restored {
@@ -189,7 +189,9 @@ pub fn spawn_whats_new(api_client: Option<EchoSpotifyClient>, tx: mpsc::Sender<W
     tokio::spawn(async move {
         let _request = request;
         let api = api.third_party_only();
-        if let Some(albums) = crate::config::AppConfig::load_cache().get_whats_new() {
+        if let Some(albums) =
+            crate::config::AppConfig::with_cache(crate::config::CacheData::get_whats_new)
+        {
             let _ = tx
                 .send(WorkerEvent::WhatsNewLoaded {
                     albums,
@@ -210,8 +212,10 @@ pub fn spawn_whats_new(api_client: Option<EchoSpotifyClient>, tx: mpsc::Sender<W
         };
 
         let cutoff = whats_new_cutoff();
-        let stale = crate::config::stale_value(&crate::config::AppConfig::load_cache().whats_new)
-            .unwrap_or_default();
+        let stale = crate::config::AppConfig::with_cache(|cache| {
+            crate::config::stale_value(&cache.whats_new)
+        })
+        .unwrap_or_default();
         let total = artists.len().min(WHATS_NEW_MAX_ARTISTS);
         let mut merged: Vec<Album> = Vec::new();
         for (index, artist) in artists.into_iter().take(WHATS_NEW_MAX_ARTISTS).enumerate() {

@@ -385,15 +385,17 @@ fn is_folder_artwork_candidate(path: &Path) -> bool {
 }
 
 async fn hydrate_library_lists(sp: &SpotifyWorker, tx: mpsc::Sender<WorkerEvent>) {
-    let cache = AppConfig::load_cache();
-    if !cache.spotify_rootlist.is_empty() {
-        let _ = tx
-            .send(WorkerEvent::SpotifyRootlistLoaded(
-                cache.spotify_rootlist.clone(),
-            ))
-            .await;
+    let (rootlist, playlists, albums) = AppConfig::with_cache(|cache| {
+        (
+            cache.spotify_rootlist.clone(),
+            cache.get_playlists_entry(),
+            cache.get_saved_albums_entry(),
+        )
+    });
+    if !rootlist.is_empty() {
+        let _ = tx.send(WorkerEvent::SpotifyRootlistLoaded(rootlist)).await;
     }
-    let playlists_need_refresh = if let Some(entry) = cache.get_playlists_entry() {
+    let playlists_need_refresh = if let Some(entry) = playlists {
         let needs_refresh = crate::config::CacheData::library_list_needs_refresh(&entry);
         let _ = tx.send(WorkerEvent::PlaylistsLoaded(entry.value)).await;
         needs_refresh
@@ -401,7 +403,7 @@ async fn hydrate_library_lists(sp: &SpotifyWorker, tx: mpsc::Sender<WorkerEvent>
         true
     };
 
-    let albums_need_refresh = if let Some(entry) = cache.get_saved_albums_entry() {
+    let albums_need_refresh = if let Some(entry) = albums {
         let needs_refresh = crate::config::CacheData::library_list_needs_refresh(&entry);
         let _ = tx.send(WorkerEvent::AlbumsLoaded(entry.value)).await;
         needs_refresh
@@ -1826,7 +1828,7 @@ impl Worker {
                             }
                             AppEvent::ToggleTrackLike(track_id, like) => {
                                 if track_id.starts_with("local:") {
-                                    AppConfig::update_cache(|cache| {
+                                    AppConfig::update_cache_now(|cache| {
                                         if like {
                                             cache.liked_tracks.insert(track_id.clone());
                                         } else {

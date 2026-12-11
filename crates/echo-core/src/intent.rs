@@ -1813,7 +1813,7 @@ pub fn toggle_like_track(state: &mut AppState, track_id: String) -> Option<AppEv
         return None;
     }
     state.data.liked_tracks.insert(track_id.clone());
-    crate::config::AppConfig::update_cache(|cache| {
+    crate::config::AppConfig::update_cache_now(|cache| {
         cache.liked_tracks = state.data.liked_tracks.clone()
     });
     state.ui.status_message = Some(crate::i18n::t(
@@ -2087,7 +2087,7 @@ pub fn confirm_prompt(state: &mut AppState) -> Option<AppEvent> {
     }
     if let Some(track_id) = state.ui.liked_track_remove_prompt.take() {
         state.data.liked_tracks.remove(&track_id);
-        crate::config::AppConfig::update_cache(|cache| {
+        crate::config::AppConfig::update_cache_now(|cache| {
             cache.liked_tracks = state.data.liked_tracks.clone()
         });
         return Some(AppEvent::ToggleTrackLike(track_id, false));

@@ -1,11 +1,12 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Condvar, Mutex, MutexGuard, Once, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::models::{
     Album, Artist, ArtistPageData, LocalLibrary, LocalPlaylists, Playlist, Track, TrackListContext,
@@ -34,7 +35,7 @@ pub struct AppConfig {
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct CacheData {
-    #[serde(default)]
+    #[serde(default, serialize_with = "sorted_set")]
     /// Liked-state hearts: Spotify ids, kept in step by the Liked Songs sync, plus `local:`
     /// ids, which only echo knows about.
     pub liked_tracks: HashSet<String>,
@@ -57,17 +58,17 @@ pub struct CacheData {
     pub recently_played: Option<CachedEntry<Vec<Track>>>,
     #[serde(default)]
     pub recent_history: Option<CachedEntry<crate::home::RecentHistory>>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "sorted_map")]
     pub recent_playlists: HashMap<String, CachedEntry<Playlist>>,
     #[serde(default)]
     pub whats_new: Option<CachedEntry<Vec<Album>>>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "sorted_map")]
     pub context_tracks: HashMap<String, CachedEntry<ContextTracksCacheEntry>>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "sorted_map")]
     pub artist_pages: HashMap<String, CachedEntry<ArtistPageData>>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "sorted_map")]
     pub cooldowns: HashMap<String, u64>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "sorted_map")]
     pub cooldown_failures: HashMap<String, u32>,
 }
 
@@ -312,9 +313,11 @@ impl CacheData {
         }
     }
 
-    pub fn clear_cooldown(&mut self, key: &str) {
-        self.cooldowns.remove(key);
-        self.cooldown_failures.remove(key);
+    /// Whether there was anything to clear.
+    pub fn clear_cooldown(&mut self, key: &str) -> bool {
+        let cooldown = self.cooldowns.remove(key).is_some();
+        let failures = self.cooldown_failures.remove(key).is_some();
+        cooldown || failures
     }
 }
 
@@ -753,45 +756,69 @@ impl AppConfig {
         echo_config_root().join("cache.json")
     }
 
-    /// A copy of the process-wide cache. Reads never touch the disk after the first load.
-    pub fn load_cache() -> CacheData {
-        Self::cache_cell()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// Reads the process-wide cache in place, under its lock: clone out only what is needed,
+    /// and never call back into the cache or await inside `read`. Reads never touch the disk
+    /// after the first load.
+    pub fn with_cache<R>(read: impl FnOnce(&CacheData) -> R) -> R {
+        cache_file().read(read)
+    }
+
+    /// One cached tracklist, whatever its age, marked as used so it is the last to be evicted.
+    pub fn context_tracks_entry(
+        context: &TrackListContext,
+    ) -> Option<CachedEntry<ContextTracksCacheEntry>> {
+        let key = context_cache_key(context)?;
+        cache_file().read_and_touch(CacheSection::ContextTracks, &key, |cache| {
+            cache.context_tracks.get(&key).cloned()
+        })
+    }
+
+    /// One cached artist page, whatever its age, marked as used so it is the last to be
+    /// evicted.
+    pub fn artist_page_entry(artist_id: &str) -> Option<CachedEntry<ArtistPageData>> {
+        cache_file().read_and_touch(CacheSection::ArtistPages, artist_id, |cache| {
+            cache.get_artist_page_entry(artist_id)
+        })
+    }
+
+    /// What is left of `key`'s persisted cooldown. An expired one is dropped from the shared
+    /// cache, not just from a copy, so it is not checked again.
+    pub fn cooldown_remaining(key: &str) -> Option<Duration> {
+        cache_file().update_if_changed(|cache| {
+            let had_cooldown = cache.cooldowns.contains_key(key);
+            let remaining = cache.cooldown_remaining(key);
+            (remaining, had_cooldown && remaining.is_none())
+        })
+    }
+
+    /// Clears `key`'s cooldown and failure count, scheduling a write only if there was one.
+    pub fn clear_cooldown(key: &str) {
+        cache_file().update_if_changed(|cache| ((), cache.clear_cooldown(key)));
     }
 
     /// The only way to change the cache: `update` runs under the lock on the single
-    /// in-process copy, which is then written out. Callers must never hold a `load_cache`
-    /// copy across an await and write it back whole, or they revert every other writer.
+    /// in-process copy, which is written out a few seconds after changes stop (see
+    /// [`CACHE_FLUSH_QUIET`]). Callers must never keep a copy of a value across an await and
+    /// write it back, or they revert every other writer.
     pub fn update_cache<R>(update: impl FnOnce(&mut CacheData) -> R) -> R {
-        let mut cache = Self::cache_cell()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let result = update(&mut cache);
-        let _ = Self::write_cache(&cache);
+        cache_file().update_if_changed(|cache| (update(cache), true))
+    }
+
+    /// [`Self::update_cache`] for changes that cannot be fetched again, such as likes on local
+    /// files: written before returning rather than after the quiet period.
+    pub fn update_cache_now<R>(update: impl FnOnce(&mut CacheData) -> R) -> R {
+        let file = cache_file();
+        let result = file.update_if_changed(|cache| (update(cache), true));
+        let _ = file.flush();
         result
     }
 
-    fn cache_cell() -> &'static Mutex<CacheData> {
-        static CACHE: OnceLock<Mutex<CacheData>> = OnceLock::new();
-        CACHE.get_or_init(|| Mutex::new(Self::read_cache()))
-    }
-
-    fn read_cache() -> CacheData {
-        fs::read_to_string(Self::cache_path())
-            .ok()
-            .and_then(|contents| serde_json::from_str(&contents).ok())
-            .unwrap_or_default()
-    }
-
-    fn write_cache(cache: &CacheData) -> Result<()> {
-        let path = Self::cache_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+    /// Writes any change still waiting for the quiet period. Called on the way out of the
+    /// app; a no-op when the cache was never loaded or nothing changed.
+    pub fn flush_cache() {
+        if let Some(file) = CACHE_FILE.get() {
+            let _ = file.flush();
         }
-        fs::write(path, serde_json::to_string(cache)?)?;
-        Ok(())
     }
 
     pub fn local_library_path() -> PathBuf {
@@ -843,6 +870,286 @@ impl AppConfig {
     pub fn local_artwork_dir() -> PathBuf {
         echo_config_root().join("local_artwork")
     }
+}
+
+/// How long `cache.json` waits for changes to stop before it is written, so a burst (a What's
+/// New walk, a Liked Songs walk, a page of rate-limit bookkeeping) costs one write.
+const CACHE_FLUSH_QUIET: Duration = Duration::from_secs(5);
+/// The longest any change waits, so a steady trickle of changes is still written. This is
+/// what a crash can lose; all of it can be fetched from Spotify again, and the one thing that
+/// cannot goes through [`AppConfig::update_cache_now`].
+const CACHE_FLUSH_MAX_DELAY: Duration = Duration::from_secs(30);
+
+static CACHE_FILE: OnceLock<CacheFile> = OnceLock::new();
+
+fn cache_file() -> &'static CacheFile {
+    static FLUSHER: Once = Once::new();
+    let file = CACHE_FILE.get_or_init(|| CacheFile::open(AppConfig::cache_path()));
+    FLUSHER.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("cache-flush".into())
+            .spawn(|| file.run_flusher());
+    });
+    file
+}
+
+/// Whether the in-memory cache holds changes `cache.json` does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    Clean,
+    Dirty { first: Instant, last: Instant },
+}
+
+impl Pending {
+    fn mark(&mut self, now: Instant) {
+        *self = match *self {
+            Self::Clean => Self::Dirty {
+                first: now,
+                last: now,
+            },
+            Self::Dirty { first, .. } => Self::Dirty { first, last: now },
+        };
+    }
+
+    fn due_at(self) -> Option<Instant> {
+        match self {
+            Self::Clean => None,
+            Self::Dirty { first, last } => {
+                Some((last + CACHE_FLUSH_QUIET).min(first + CACHE_FLUSH_MAX_DELAY))
+            }
+        }
+    }
+}
+
+/// The most tracklists and artist pages `cache.json` keeps. Every entry, however old, is
+/// shown while its refresh loads (or when the refresh fails), so none is dropped for age;
+/// past these counts the least recently used go. What's New alone fills up to 50 artist
+/// pages, so that cap leaves room for as many again browsed by hand.
+const CONTEXT_TRACKS_CAP: usize = 100;
+const ARTIST_PAGES_CAP: usize = 150;
+
+#[derive(Clone, Copy)]
+enum CacheSection {
+    ContextTracks,
+    ArtistPages,
+}
+
+/// When each tracklist and artist page was last read this run. Not persisted: an entry
+/// not read since launch counts as used when it was fetched.
+#[derive(Default)]
+struct LastUsed {
+    context_tracks: HashMap<String, u64>,
+    artist_pages: HashMap<String, u64>,
+}
+
+impl LastUsed {
+    fn section(&mut self, section: CacheSection) -> &mut HashMap<String, u64> {
+        match section {
+            CacheSection::ContextTracks => &mut self.context_tracks,
+            CacheSection::ArtistPages => &mut self.artist_pages,
+        }
+    }
+}
+
+struct CacheStore {
+    data: CacheData,
+    last_used: LastUsed,
+    pending: Pending,
+}
+
+impl CacheStore {
+    fn evict_least_recently_used(&mut self) {
+        evict_beyond(
+            &mut self.data.context_tracks,
+            &mut self.last_used.context_tracks,
+            CONTEXT_TRACKS_CAP,
+        );
+        evict_beyond(
+            &mut self.data.artist_pages,
+            &mut self.last_used.artist_pages,
+            ARTIST_PAGES_CAP,
+        );
+    }
+}
+
+fn evict_beyond<V>(
+    entries: &mut HashMap<String, CachedEntry<V>>,
+    last_used: &mut HashMap<String, u64>,
+    cap: usize,
+) {
+    let excess = entries.len().saturating_sub(cap);
+    if excess == 0 {
+        return;
+    }
+    let mut by_use: Vec<(u64, String)> = entries
+        .iter()
+        .map(|(key, entry)| {
+            let used = last_used.get(key).copied().unwrap_or_default();
+            (entry.fetched_at.max(used), key.clone())
+        })
+        .collect();
+    by_use.sort_unstable();
+    for (_, key) in by_use.into_iter().take(excess) {
+        entries.remove(&key);
+        last_used.remove(&key);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FlushOutcome {
+    Clean,
+    Unchanged,
+    Written,
+}
+
+struct CacheFile {
+    path: PathBuf,
+    store: Mutex<CacheStore>,
+    /// A hash of what the file holds. Taken before `store` and held through the write, so
+    /// writes land in the order their contents were taken.
+    on_disk: Mutex<Option<u64>>,
+    changed: Condvar,
+}
+
+impl CacheFile {
+    fn open(path: PathBuf) -> Self {
+        let bytes = fs::read(&path).ok();
+        let data = bytes
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            store: Mutex::new(CacheStore {
+                data,
+                last_used: LastUsed::default(),
+                pending: Pending::Clean,
+            }),
+            on_disk: Mutex::new(bytes.as_deref().map(content_hash)),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn store(&self) -> MutexGuard<'_, CacheStore> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn read<R>(&self, read: impl FnOnce(&CacheData) -> R) -> R {
+        read(&self.store().data)
+    }
+
+    fn read_and_touch<R>(
+        &self,
+        section: CacheSection,
+        key: &str,
+        read: impl FnOnce(&CacheData) -> R,
+    ) -> R {
+        let mut store = self.store();
+        let cached = match section {
+            CacheSection::ContextTracks => store.data.context_tracks.contains_key(key),
+            CacheSection::ArtistPages => store.data.artist_pages.contains_key(key),
+        };
+        if cached {
+            store
+                .last_used
+                .section(section)
+                .insert(key.to_string(), now_epoch_secs());
+        }
+        read(&store.data)
+    }
+
+    /// Runs `update`, which also says whether it changed anything worth writing.
+    fn update_if_changed<R>(&self, update: impl FnOnce(&mut CacheData) -> (R, bool)) -> R {
+        let mut store = self.store();
+        let (result, changed) = update(&mut store.data);
+        if changed {
+            store.evict_least_recently_used();
+            store.pending.mark(Instant::now());
+            self.changed.notify_one();
+        }
+        result
+    }
+
+    fn flush(&self) -> Result<FlushOutcome> {
+        let mut on_disk = self.on_disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes = {
+            let mut store = self.store();
+            if store.pending == Pending::Clean {
+                return Ok(FlushOutcome::Clean);
+            }
+            store.pending = Pending::Clean;
+            serde_json::to_vec(&store.data)?
+        };
+        let hash = content_hash(&bytes);
+        if *on_disk == Some(hash) {
+            return Ok(FlushOutcome::Unchanged);
+        }
+        if let Err(error) = write_atomically(&self.path, &bytes) {
+            self.store().pending.mark(Instant::now());
+            self.changed.notify_one();
+            return Err(error);
+        }
+        *on_disk = Some(hash);
+        Ok(FlushOutcome::Written)
+    }
+
+    fn run_flusher(&self) {
+        let mut store = self.store();
+        loop {
+            let Some(due) = store.pending.due_at() else {
+                store = self
+                    .changed
+                    .wait(store)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            let now = Instant::now();
+            if now < due {
+                store = self
+                    .changed
+                    .wait_timeout(store, due - now)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+                continue;
+            }
+            drop(store);
+            let _ = self.flush();
+            store = self.store();
+        }
+    }
+}
+
+fn content_hash(bytes: &[u8]) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Writes beside `path` first, so an interrupted write leaves the previous file intact.
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("json.tmp");
+    fs::write(&temporary, bytes)?;
+    fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+/// Maps and sets are written in key order so an unchanged cache serialises to the same bytes,
+/// which is what lets [`CacheFile::flush`] skip the write.
+fn sorted_map<V: Serialize, S: serde::Serializer>(
+    map: &HashMap<String, V>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    map.iter().collect::<BTreeMap<_, _>>().serialize(serializer)
+}
+
+fn sorted_set<S: serde::Serializer>(
+    set: &HashSet<String>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    set.iter().collect::<BTreeSet<_>>().serialize(serializer)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1027,12 +1334,229 @@ mod tests {
     fn update_cache_keeps_every_writers_fields() {
         AppConfig::update_cache(|cache| cache.cooldown_failures.insert("first".into(), 1));
         AppConfig::update_cache(|cache| cache.cooldown_failures.insert("second".into(), 2));
-        let cache = AppConfig::load_cache();
-        assert_eq!(cache.cooldown_failures.get("first"), Some(&1));
-        assert_eq!(cache.cooldown_failures.get("second"), Some(&2));
-        let on_disk = AppConfig::read_cache();
+        AppConfig::with_cache(|cache| {
+            assert_eq!(cache.cooldown_failures.get("first"), Some(&1));
+            assert_eq!(cache.cooldown_failures.get("second"), Some(&2));
+        });
+        AppConfig::flush_cache();
+        let on_disk = CacheFile::open(AppConfig::cache_path())
+            .store()
+            .data
+            .clone();
         assert_eq!(on_disk.cooldown_failures.get("first"), Some(&1));
         assert_eq!(on_disk.cooldown_failures.get("second"), Some(&2));
+    }
+
+    fn temp_cache_file(name: &str) -> CacheFile {
+        let dir = unique_temp_dir(name);
+        fs::create_dir_all(&dir).unwrap();
+        CacheFile::open(dir.join("cache.json"))
+    }
+
+    fn insert_cooldown(file: &CacheFile, key: &str) {
+        file.update_if_changed(|cache| (cache.cooldowns.insert(key.into(), 1), true));
+    }
+
+    #[test]
+    fn pending_writes_wait_for_quiet_but_never_past_the_max_delay() {
+        let start = Instant::now();
+        let mut pending = Pending::Clean;
+        assert_eq!(pending.due_at(), None);
+        pending.mark(start);
+        assert_eq!(pending.due_at(), Some(start + CACHE_FLUSH_QUIET));
+        let later = start + Duration::from_secs(3);
+        pending.mark(later);
+        assert_eq!(pending.due_at(), Some(later + CACHE_FLUSH_QUIET));
+        let mut at = later;
+        while at < start + CACHE_FLUSH_MAX_DELAY {
+            at += Duration::from_secs(1);
+            pending.mark(at);
+        }
+        assert_eq!(pending.due_at(), Some(start + CACHE_FLUSH_MAX_DELAY));
+    }
+
+    #[test]
+    fn a_burst_of_changes_is_written_once() {
+        let file = temp_cache_file("cache-burst");
+        for n in 0..20 {
+            insert_cooldown(&file, &format!("key-{n}"));
+        }
+        assert!(!file.path.exists());
+        assert_eq!(file.flush().unwrap(), FlushOutcome::Written);
+        assert_eq!(file.flush().unwrap(), FlushOutcome::Clean);
+        let on_disk = CacheFile::open(file.path.clone());
+        assert_eq!(on_disk.read(|cache| cache.cooldowns.len()), 20);
+    }
+
+    #[test]
+    fn nothing_is_written_when_nothing_changed() {
+        let file = temp_cache_file("cache-unchanged");
+        insert_cooldown(&file, "key");
+        assert_eq!(file.flush().unwrap(), FlushOutcome::Written);
+        fs::write(&file.path, "untouched").unwrap();
+
+        file.update_if_changed(|cache| ((), cache.clear_cooldown("absent")));
+        assert_eq!(file.flush().unwrap(), FlushOutcome::Clean);
+        insert_cooldown(&file, "key");
+        assert_eq!(file.flush().unwrap(), FlushOutcome::Unchanged);
+        assert_eq!(fs::read_to_string(&file.path).unwrap(), "untouched");
+    }
+
+    #[test]
+    fn an_unchanged_cache_file_is_not_rewritten_after_a_restart() {
+        let file = temp_cache_file("cache-restart");
+        for n in 0..16 {
+            insert_cooldown(&file, &format!("key-{n}"));
+            file.update_if_changed(|cache| (cache.liked_tracks.insert(format!("track-{n}")), true));
+        }
+        file.flush().unwrap();
+
+        let reopened = CacheFile::open(file.path.clone());
+        reopened.update_if_changed(|_| ((), true));
+        assert_eq!(reopened.flush().unwrap(), FlushOutcome::Unchanged);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_previous_file_and_is_retried() {
+        let file = temp_cache_file("cache-interrupted");
+        insert_cooldown(&file, "first");
+        file.flush().unwrap();
+        let previous = fs::read(&file.path).unwrap();
+
+        let temporary = file.path.with_extension("json.tmp");
+        fs::create_dir(&temporary).unwrap();
+        insert_cooldown(&file, "second");
+        assert!(file.flush().is_err());
+        assert_eq!(fs::read(&file.path).unwrap(), previous);
+        assert!(file.store().pending.due_at().is_some());
+
+        fs::remove_dir(&temporary).unwrap();
+        assert_eq!(file.flush().unwrap(), FlushOutcome::Written);
+        let on_disk = CacheFile::open(file.path.clone());
+        assert!(on_disk.read(|cache| cache.cooldowns.contains_key("second")));
+    }
+
+    #[test]
+    fn flush_cache_writes_pending_changes_without_waiting() {
+        let key = "flush_cache_writes_pending_changes";
+        AppConfig::update_cache(|cache| cache.cooldown_failures.insert(key.into(), 7));
+        AppConfig::flush_cache();
+        let on_disk = CacheFile::open(AppConfig::cache_path());
+        assert_eq!(
+            on_disk.read(|cache| cache.cooldown_failures.get(key).copied()),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn a_cache_file_from_an_older_echo_still_loads() {
+        let dir = unique_temp_dir("cache-old-format");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cache.json");
+        fs::write(
+            &path,
+            r#"{"cooldowns":{"z":5,"a":6},"liked_tracks":["local:b","spotify-a"],
+            "context_tracks":{"album:x":{"fetched_at":10,"value":{
+                "context":{"kind":"Album","id":"x","title":"X","subtitle":"Y"},"tracks":[]}}},
+            "whats_new":{"fetched_at":3,"value":[]}}"#,
+        )
+        .unwrap();
+        let file = CacheFile::open(path);
+        file.read(|cache| {
+            assert_eq!(cache.cooldowns.get("a"), Some(&6));
+            assert!(cache.liked_tracks.contains("local:b"));
+            assert_eq!(cache.context_tracks["album:x"].fetched_at, 10);
+            assert!(cache.whats_new.is_some());
+            assert!(cache.artist_pages.is_empty());
+        });
+        file.update_if_changed(|_| ((), true));
+        assert_eq!(file.flush().unwrap(), FlushOutcome::Written);
+        let reopened = CacheFile::open(file.path.clone());
+        reopened.read(|cache| assert_eq!(cache.context_tracks.len(), 1));
+    }
+
+    fn album_entry(id: &str, fetched_at: u64) -> CachedEntry<ContextTracksCacheEntry> {
+        CachedEntry {
+            fetched_at,
+            value: ContextTracksCacheEntry {
+                context: TrackListContext {
+                    id: id.to_string(),
+                    title: id.to_string(),
+                    subtitle: String::new(),
+                    owner_id: None,
+                    image_url: None,
+                    kind: TrackListContextKind::Album,
+                },
+                tracks: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn tracklists_are_kept_whatever_their_age_until_the_cap_then_least_recently_used_go() {
+        let file = temp_cache_file("cache-evict-contexts");
+        file.update_if_changed(|cache| {
+            for n in 0..CONTEXT_TRACKS_CAP as u64 {
+                cache
+                    .context_tracks
+                    .insert(format!("album:{n}"), album_entry(&n.to_string(), n + 1));
+            }
+            ((), true)
+        });
+        assert_eq!(
+            file.read(|cache| cache.context_tracks.len()),
+            CONTEXT_TRACKS_CAP
+        );
+
+        file.read_and_touch(CacheSection::ContextTracks, "album:0", |_| ());
+        file.update_if_changed(|cache| {
+            for n in 0..3 {
+                let context = album_entry(&format!("new-{n}"), 0).value.context;
+                cache.set_context_tracks(context, Vec::new());
+            }
+            ((), true)
+        });
+        file.read(|cache| {
+            assert_eq!(cache.context_tracks.len(), CONTEXT_TRACKS_CAP);
+            assert!(cache.context_tracks.contains_key("album:0"));
+            for evicted in ["album:1", "album:2", "album:3"] {
+                assert!(!cache.context_tracks.contains_key(evicted), "{evicted}");
+            }
+            assert!(cache.context_tracks.contains_key("album:4"));
+            assert!(cache.context_tracks.contains_key("album:new-2"));
+        });
+    }
+
+    #[test]
+    fn artist_pages_beyond_the_cap_lose_the_least_recently_used() {
+        let file = temp_cache_file("cache-evict-artists");
+        file.update_if_changed(|cache| {
+            for n in 0..=ARTIST_PAGES_CAP as u64 {
+                let mut entry = artist_page_entry(Some(1), Duration::ZERO);
+                entry.fetched_at = n + 1;
+                cache.artist_pages.insert(format!("artist-{n}"), entry);
+            }
+            ((), true)
+        });
+        file.read(|cache| {
+            assert_eq!(cache.artist_pages.len(), ARTIST_PAGES_CAP);
+            assert!(!cache.artist_pages.contains_key("artist-0"));
+            assert!(cache.artist_pages.contains_key("artist-1"));
+        });
+    }
+
+    #[test]
+    fn expired_cooldown_is_dropped_from_the_shared_cache() {
+        let key = "expired_cooldown_is_dropped";
+        AppConfig::update_cache(|cache| {
+            cache
+                .cooldowns
+                .insert(key.into(), now_epoch_secs().saturating_sub(1))
+        });
+        assert!(AppConfig::cooldown_remaining(key).is_none());
+        assert!(!AppConfig::with_cache(|cache| cache
+            .cooldowns
+            .contains_key(key)));
     }
 
     #[test]

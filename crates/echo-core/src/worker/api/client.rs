@@ -65,7 +65,7 @@ impl EchoSpotifyClient {
         {
             return Ok(history);
         }
-        if let Some(entry) = AppConfig::load_cache().recent_history
+        if let Some(entry) = AppConfig::with_cache(|cache| cache.recent_history.clone())
             && let Some(history) = entry.fresh_value(crate::config::RECENTLY_PLAYED_CACHE_TTL)
         {
             self.cache.lock().await.recent_history = Some(entry);
@@ -90,8 +90,10 @@ impl EchoSpotifyClient {
     pub async fn recent_contexts(&self) -> Result<Vec<crate::home::ResolvedRecentContext>> {
         use crate::home::{HomeItemKind, resolve_recent_context};
         let history = self.recent_history().await?;
-        let persistent = AppConfig::load_cache();
-        let (mut playlists, artists) = crate::home::recent_lookup(&persistent);
+        let (mut playlists, artists, persistent_playlists) = AppConfig::with_cache(|cache| {
+            let (playlists, artists) = crate::home::recent_lookup(cache);
+            (playlists, artists, cache.recent_playlists.clone())
+        });
         let mut resolved = Vec::new();
         let mut lookups = 0;
         for context in history.contexts {
@@ -112,7 +114,7 @@ impl EchoSpotifyClient {
                 .recent_playlists
                 .get(id)
                 .cloned()
-                .or_else(|| persistent.recent_playlists.get(id).cloned())
+                .or_else(|| persistent_playlists.get(id).cloned())
                 .filter(|entry| {
                     entry
                         .fresh_value(crate::config::ARTIST_PAGE_CACHE_TTL)
@@ -222,7 +224,7 @@ impl EchoSpotifyClient {
             cache
                 .user_names
                 .insert(owner_id.to_string(), details.owner.clone());
-            for playlist in AppConfig::load_cache().get_playlists().unwrap_or_default() {
+            for playlist in AppConfig::with_cache(CacheData::get_playlists).unwrap_or_default() {
                 cache.user_names.insert(playlist.owner_id, playlist.owner);
             }
         }
@@ -310,7 +312,7 @@ impl EchoSpotifyClient {
             log_api("top_tracks route=cache");
             return Ok(Some(tracks));
         }
-        if persist && let Some(tracks) = AppConfig::load_cache().get_top_tracks() {
+        if persist && let Some(tracks) = AppConfig::with_cache(CacheData::get_top_tracks) {
             log_api("top_tracks route=persistent_cache");
             self.cache
                 .lock()
@@ -369,7 +371,7 @@ impl EchoSpotifyClient {
             log_api("top_artists route=cache");
             return Ok(Some(artists));
         }
-        if persist && let Some(artists) = AppConfig::load_cache().get_top_artists() {
+        if persist && let Some(artists) = AppConfig::with_cache(CacheData::get_top_artists) {
             log_api("top_artists route=persistent_cache");
             self.cache
                 .lock()
@@ -408,7 +410,7 @@ impl EchoSpotifyClient {
             log_api("recently_played route=cache");
             return Ok(Some(tracks));
         }
-        if let Some(tracks) = AppConfig::load_cache().get_recently_played() {
+        if let Some(tracks) = AppConfig::with_cache(CacheData::get_recently_played) {
             log_api("recently_played route=persistent_cache");
             self.cache.lock().await.set_recently_played(tracks.clone());
             return Ok(Some(tracks));
@@ -454,7 +456,7 @@ impl EchoSpotifyClient {
             log_api("followed_artists route=cache");
             return Ok(Some(artists));
         }
-        if let Some(artists) = AppConfig::load_cache().get_followed_artists() {
+        if let Some(artists) = AppConfig::with_cache(CacheData::get_followed_artists) {
             log_api("followed_artists route=persistent_cache");
             self.cache
                 .lock()
@@ -684,7 +686,7 @@ impl EchoSpotifyClient {
             ));
             return Some((albums, stale));
         }
-        let entry = AppConfig::load_cache().get_artist_page_entry(artist_id)?;
+        let entry = AppConfig::artist_page_entry(artist_id)?;
         let stale = CacheData::artist_page_needs_album_refresh(&entry);
         log_api(&format!(
             "artist_albums route=persistent_cache artist={artist_id} needs_refresh={stale}"
@@ -744,7 +746,7 @@ impl EchoSpotifyClient {
 
     async fn begin_fetch(&self, key: CacheKey, _label: &str) -> Result<bool> {
         let persistent_key = persistent_cooldown_key(&key);
-        if let Some(remaining) = AppConfig::load_cache().cooldown_remaining(&persistent_key) {
+        if let Some(remaining) = AppConfig::cooldown_remaining(&persistent_key) {
             log_api(&format!(
                 "fetch gate=persistent_cooldown key={key:?} persistent_key={persistent_key} remaining={}",
                 format_retry_after(remaining)
@@ -800,7 +802,7 @@ impl EchoSpotifyClient {
             log_api(&format!(
                 "fetch cooldown=clear key={key:?} persistent_key={persistent_key}"
             ));
-            AppConfig::update_cache(|cache| cache.clear_cooldown(&persistent_key));
+            AppConfig::clear_cooldown(&persistent_key);
         }
     }
 
