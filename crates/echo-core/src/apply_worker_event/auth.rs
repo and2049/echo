@@ -26,8 +26,7 @@ pub fn handle_reauthorization_required(
 
 pub fn handle_failure(state: &mut AppState, message: String) {
     state.ui.mode = app::AppMode::Normal;
-    super::misc::set_timed_status(
-        state,
+    state.set_status(
         format!(
             "Spotify authentication failed: {message}. Local playback is still available; run :spotifylogin to retry."
         ),

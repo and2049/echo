@@ -8,7 +8,6 @@
 //! and weekly as a backstop for an add and a remove elsewhere that cancel out in the total.
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -37,26 +36,20 @@ pub struct SavedPage {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LikedSongs {
     /// Newest first, as Spotify lists them. Complete once `total` is set.
-    #[serde(default)]
     pub tracks: Vec<Track>,
     /// Spotify's count behind `tracks`, local files included. `None` until a walk completes.
-    #[serde(default)]
     pub total: Option<u32>,
-    #[serde(default)]
     pub walked_at: Option<u64>,
-    #[serde(default)]
     pub checked_at: Option<u64>,
     /// Something was liked in echo since the last head check. The like call carries only an
     /// id, so the row itself arrives with the next check.
-    #[serde(default)]
     pub head_stale: bool,
     /// A head check could not reconcile the first page with the cache.
-    #[serde(default)]
     pub needs_walk: bool,
     /// An unfinished walk. The committed `tracks` stay in use until it completes.
-    #[serde(default)]
     pub walk: Option<Walk>,
 }
 
@@ -270,47 +263,24 @@ fn cell() -> &'static Mutex<LikedSongs> {
 }
 
 fn read() -> LikedSongs {
-    fs::read_to_string(LikedSongs::path())
-        .ok()
-        .and_then(|contents| serde_json::from_str(&contents).ok())
-        .unwrap_or_default()
+    crate::config::read_json(&LikedSongs::path()).unwrap_or_default()
 }
 
-/// Writes to a temporary file first, so an interrupted write leaves the previous copy intact.
 fn write(state: &LikedSongs) -> anyhow::Result<()> {
-    let path = LikedSongs::path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, serde_json::to_vec(state)?)?;
-    fs::rename(temporary, path)?;
-    Ok(())
+    crate::config::write_atomically(&LikedSongs::path(), &serde_json::to_vec(state)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::TrackSource;
 
     const NOW: u64 = 1_000_000;
 
     fn track(n: u32) -> Track {
         Track {
-            explicit: false,
-            added_by: None,
-            id: format!("t{n}"),
-            source: TrackSource::Spotify,
-            local_path: None,
             name: format!("Song {n}"),
-            artist: "Artist".into(),
             album: "Album".into(),
-            added_at: None,
-            duration_ms: 1000,
-            image_url: None,
-            album_id: None,
-            artist_id: None,
-            artists: Vec::new(),
+            ..crate::fixtures::track_by(&format!("t{n}"), "Artist")
         }
     }
 
@@ -347,6 +317,20 @@ mod tests {
             .iter()
             .map(|track| track.id.clone())
             .collect()
+    }
+
+    #[test]
+    fn missing_fields_take_their_defaults() {
+        let empty: LikedSongs = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, LikedSongs::default());
+        let partial: LikedSongs = serde_json::from_str(r#"{"total":3}"#).unwrap();
+        assert_eq!(
+            partial,
+            LikedSongs {
+                total: Some(3),
+                ..LikedSongs::default()
+            }
+        );
     }
 
     #[test]

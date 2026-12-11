@@ -16,5 +16,5 @@ pub fn handle_thumbnail(
         Some(artwork) => ThumbState::Ready { artwork },
         None => ThumbState::Failed,
     };
-    state.ui.thumbnails.entries.insert((url, tier), entry);
+    state.ui.thumbnails.insert(url, tier, entry);
 }

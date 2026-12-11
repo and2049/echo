@@ -264,8 +264,6 @@ pub struct ResolvedTheme {
     pub text_muted: ThemeColor,
     pub highlight_bg: ThemeColor,
     pub highlight_fg: ThemeColor,
-    pub selection_bg: ThemeColor,
-    pub selected_item: ThemeColor,
     pub error: ThemeColor,
     /// The desktop's derived washes/borders/hovers when the theme spells them out — top-level
     /// keys and `[desktop]` table entries merged (the table wins on conflicts). Keys the
@@ -287,8 +285,6 @@ impl ResolvedTheme {
             text_muted: parse(&theme.text_muted, ThemeColor::Named(DarkGray)),
             highlight_bg: parse(&theme.highlight_bg, ThemeColor::Named(White)),
             highlight_fg: parse(&theme.highlight_fg, ThemeColor::Named(Black)),
-            selection_bg: parse(&theme.highlight_bg, ThemeColor::Named(White)),
-            selected_item: parse(&theme.highlight_fg, ThemeColor::Named(Black)),
             error: parse(&theme.error, ThemeColor::Named(Red)),
             desktop_overrides: theme
                 .extra

@@ -78,18 +78,11 @@ pub fn load() -> Vec<PlayRecord> {
 }
 
 pub fn load_from(path: &Path) -> Vec<PlayRecord> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    crate::config::read_json(path).unwrap_or_default()
 }
 
 pub fn save_to(path: &Path, records: &[PlayRecord]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(path, serde_json::to_string(records)?)?;
-    Ok(())
+    crate::config::write_file(path, serde_json::to_string(records)?)
 }
 
 pub fn now_stamp() -> String {
@@ -144,20 +137,16 @@ pub fn observe(state: &mut AppState, now: Instant) {
 pub fn playing_track(state: &AppState) -> Option<Track> {
     let playback = &state.playback;
     Some(Track {
-        explicit: false,
-        added_by: None,
         id: playback.playing_track_id.clone()?,
         source: playback.playing_track_source.unwrap_or_default(),
         local_path: playback.playing_track_local_path.clone(),
         name: playback.playing_track_title.clone(),
         artist: playback.playing_track_artist.clone(),
-        album: String::new(),
-        added_at: None,
         duration_ms: playback.duration_ms,
         image_url: playback.playing_track_image_url.clone(),
         album_id: playback.playing_track_album_id.clone(),
         artist_id: playback.playing_track_artist_id.clone(),
-        artists: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -233,20 +222,8 @@ mod tests {
 
     fn track(id: &str) -> Track {
         Track {
-            explicit: false,
-            added_by: None,
-            id: id.to_string(),
-            source: crate::models::TrackSource::Spotify,
-            local_path: None,
-            name: id.to_string(),
-            artist: "artist".to_string(),
-            album: String::new(),
-            added_at: None,
             duration_ms: 200_000,
-            image_url: None,
-            album_id: None,
-            artist_id: None,
-            artists: Vec::new(),
+            ..crate::fixtures::track_by(id, "artist")
         }
     }
 

@@ -32,36 +32,35 @@ async fn decode(bytes: Vec<u8>, pixelate: u32, max_edge: u32) -> Option<Artwork>
         .flatten()
 }
 
+/// Loads and decodes a large cover, reporting it only when both succeed.
+fn spawn_cover(
+    url: String,
+    tx: mpsc::Sender<WorkerEvent>,
+    pixels: u32,
+    event: impl FnOnce(Arc<Artwork>) -> WorkerEvent + Send + 'static,
+) {
+    tokio::spawn(async move {
+        if let Some(bytes) = load_image_bytes(&url).await
+            && let Some(artwork) = decode(bytes, pixels, MAX_COVER_EDGE).await
+        {
+            let _ = tx.send(event(Arc::new(artwork))).await;
+        }
+    });
+}
+
 pub fn spawn_track_image_processing(
     track_id: String,
     url: String,
     tx: mpsc::Sender<WorkerEvent>,
     pixels: u32,
 ) {
-    tokio::spawn(async move {
-        if let Some(bytes) = load_image_bytes(&url).await
-            && let Some(artwork) = decode(bytes, pixels, MAX_COVER_EDGE).await
-        {
-            let _ = tx
-                .send(WorkerEvent::TrackImageProcessed {
-                    track_id,
-                    artwork: Arc::new(artwork),
-                })
-                .await;
-        }
+    spawn_cover(url, tx, pixels, |artwork| {
+        WorkerEvent::TrackImageProcessed { track_id, artwork }
     });
 }
 
 pub fn spawn_header_image_processing(url: String, tx: mpsc::Sender<WorkerEvent>, pixels: u32) {
-    tokio::spawn(async move {
-        if let Some(bytes) = load_image_bytes(&url).await
-            && let Some(artwork) = decode(bytes, pixels, MAX_COVER_EDGE).await
-        {
-            let _ = tx
-                .send(WorkerEvent::HeaderImageProcessed(Arc::new(artwork)))
-                .await;
-        }
-    });
+    spawn_cover(url, tx, pixels, WorkerEvent::HeaderImageProcessed);
 }
 
 pub fn spawn_thumbnail_processing(url: String, tier: ThumbTier, tx: mpsc::Sender<WorkerEvent>) {

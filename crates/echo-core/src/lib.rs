@@ -14,6 +14,8 @@ pub mod commands;
 pub mod config;
 pub mod context_details;
 pub mod events;
+#[cfg(test)]
+mod fixtures;
 pub mod history;
 pub mod home;
 pub mod i18n;

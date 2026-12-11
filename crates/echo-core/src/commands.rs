@@ -81,59 +81,35 @@ fn generate_command_suggestions(state: &AppState) -> Vec<String> {
     let arg = parts.next();
 
     if let Some(arg_str) = arg {
-        match cmd {
+        let options: Vec<String> = match cmd {
             "theme" => {
                 let mut themes: Vec<String> = state.ui.themes.keys().cloned().collect();
                 themes.sort();
                 themes
-                    .into_iter()
-                    .filter(|t| t.starts_with(arg_str))
-                    .collect()
             }
-            "sort" => {
-                let options = vec![
-                    "default", "alpha", "creator", "original", "title", "artist", "album",
-                    "duration", "added", "reverse",
-                ]
-                .into_iter()
-                .map(String::from)
-                .collect::<Vec<_>>();
-                options
-                    .into_iter()
-                    .filter(|o| o.starts_with(arg_str))
-                    .collect()
-            }
-            "lang" => {
-                let options = vec!["en".to_string(), "zh".to_string(), "zh-CN".to_string()];
-                options
-                    .into_iter()
-                    .filter(|o| o.starts_with(arg_str))
-                    .collect()
-            }
-            "range" => ["short", "medium", "long"]
-                .into_iter()
-                .filter(|o| o.starts_with(arg_str))
-                .map(String::from)
-                .collect(),
+            "sort" => [
+                "default", "alpha", "creator", "original", "title", "artist", "album", "duration",
+                "added", "addedby", "reverse",
+            ]
+            .map(String::from)
+            .to_vec(),
+            "lang" => ["en", "zh", "zh-CN"].map(String::from).to_vec(),
+            "range" => ["short", "medium", "long"].map(String::from).to_vec(),
             "sleep" => ["15m", "30m", "45m", "1h", "90m", "off"]
-                .into_iter()
-                .filter(|o| o.starts_with(arg_str))
                 .map(String::from)
-                .collect(),
+                .to_vec(),
             "backdrop" => crate::config::BackdropMode::ALL
-                .into_iter()
-                .map(|mode| mode.name())
-                .filter(|o| o.starts_with(arg_str))
-                .map(String::from)
-                .collect(),
+                .map(|mode| mode.name().to_string())
+                .to_vec(),
             "mode" => crate::config::ThemeMode::ALL
-                .into_iter()
-                .map(|mode| mode.name())
-                .filter(|o| o.starts_with(arg_str))
-                .map(String::from)
-                .collect(),
+                .map(|mode| mode.name().to_string())
+                .to_vec(),
             _ => vec![],
-        }
+        };
+        options
+            .into_iter()
+            .filter(|option| option.starts_with(arg_str))
+            .collect()
     } else {
         commands
             .into_iter()
@@ -250,10 +226,18 @@ fn parse_sleep_arg(arg: &str) -> Option<Option<std::time::Duration>> {
     Some(Some(std::time::Duration::from_secs(minutes * unit_secs)))
 }
 
+/// `on`, `off`, or no argument to flip `current`; `None` for anything else.
+fn parse_switch(arg: Option<&str>, current: bool) -> Option<bool> {
+    match arg {
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        None => Some(!current),
+        Some(_) => None,
+    }
+}
+
 fn set_status(state: &mut AppState, message: impl Into<String>) {
-    state.ui.status_message = Some(message.into());
-    state.ui.status_message_expiry =
-        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+    state.set_status(message, 3);
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -308,8 +292,7 @@ fn open_spotify_target(state: &mut AppState, target: SpotifyTarget) -> Option<Ap
         SpotifyTarget::Album(album_id) => {
             let context =
                 TrackListContext::album(album_id, "Spotify album".to_string(), String::new(), None);
-            state.begin_tracklist_load(context.clone());
-            Some(AppEvent::LoadContextTracks(context))
+            crate::intent::load_context(state, context)
         }
         SpotifyTarget::Playlist(playlist_id) => {
             let context = TrackListContext::playlist(
@@ -319,8 +302,7 @@ fn open_spotify_target(state: &mut AppState, target: SpotifyTarget) -> Option<Ap
                 String::new(),
                 None,
             );
-            state.begin_tracklist_load(context.clone());
-            Some(AppEvent::LoadContextTracks(context))
+            crate::intent::load_context(state, context)
         }
         SpotifyTarget::Artist(artist_id) => {
             state.begin_artist_page_load(artist_id.clone(), "Spotify artist".to_string(), None);
@@ -365,8 +347,7 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                     set_status(state, "Nothing is currently seekable");
                     return None;
                 }
-                state.playback.set_optimistic_progress(target);
-                return Some(AppEvent::SeekTo(target));
+                return crate::intent::seek_to(state, target);
             }
             "range" => {
                 let parsed = match args.next() {
@@ -381,12 +362,7 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                 };
                 return crate::intent::set_top_items_range(state, range);
             }
-            "mute" => {
-                let volume = state.playback.toggle_mute_target();
-                state.playback.volume = volume;
-                state.save_volume();
-                return Some(AppEvent::SetVolume(volume as u8));
-            }
+            "mute" => return Some(crate::intent::toggle_mute(state)),
             "sleep" => {
                 let arg = command_remainder(cmd, "sleep");
                 let Some(duration) = parse_sleep_arg(arg) else {
@@ -424,15 +400,13 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                 return open_spotify_target(state, target);
             }
             "relative" => {
-                state.ui.library_config.relative_line_numbers = match args.next() {
-                    Some("on") => true,
-                    Some("off") => false,
-                    Some("toggle") | None => !state.ui.library_config.relative_line_numbers,
-                    Some(_) => {
-                        set_status(state, "Usage: relative <on|off|toggle>");
-                        return None;
-                    }
+                let current = state.ui.library_config.relative_line_numbers;
+                let arg = args.next().filter(|arg| *arg != "toggle");
+                let Some(enabled) = parse_switch(arg, current) else {
+                    set_status(state, "Usage: relative <on|off|toggle>");
+                    return None;
                 };
+                state.ui.library_config.relative_line_numbers = enabled;
                 state.save_library_config();
                 set_status(
                     state,
@@ -544,22 +518,22 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
             }
             "theme" => {
                 if let Some(theme_name) = args.next() {
-                    if crate::intent::apply_theme(state, theme_name) {
+                    let message = if crate::intent::apply_theme(state, theme_name) {
                         // Under `auto`, a theme for the appearance the system is not in is
                         // saved without showing, so say when it will.
                         let shown =
                             state.ui.library_config.active_theme.as_deref() == Some(theme_name);
-                        state.ui.status_message = Some(if shown {
+                        if shown {
                             format!("Theme: {}", theme_name)
                         } else {
                             let scheme =
                                 crate::theme::scheme_of(theme_name, &state.ui.themes[theme_name]);
                             format!("Theme: {} (used in {} mode)", theme_name, scheme.name())
-                        });
+                        }
                     } else {
                         let mut theme_names: Vec<&String> = state.ui.themes.keys().collect();
                         theme_names.sort();
-                        state.ui.status_message = Some(format!(
+                        format!(
                             "Unknown theme '{}'. Available: {}",
                             theme_name,
                             theme_names
@@ -567,44 +541,29 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                                 .map(|s| s.as_str())
                                 .collect::<Vec<_>>()
                                 .join(", ")
-                        ));
-                    }
+                        )
+                    };
+                    state.set_status(message, 4);
                 }
-                state.ui.status_message_expiry =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
             }
             "lang" => {
                 if let Some(lang_code) = args.next() {
-                    if lang_code == "en" || lang_code == "zh" || lang_code == "zh-CN" {
+                    let key = if lang_code == "en" || lang_code == "zh" || lang_code == "zh-CN" {
                         state.ui.library_config.language = lang_code.to_string();
                         state.save_library_config();
-                        state.ui.status_message = Some(
-                            crate::i18n::t(
-                                "messages.language_set",
-                                &state.ui.library_config.language,
-                            )
-                            .replace("{}", lang_code),
-                        );
+                        "messages.language_set"
                     } else {
-                        state.ui.status_message = Some(
-                            crate::i18n::t(
-                                "messages.unknown_language",
-                                &state.ui.library_config.language,
-                            )
-                            .replace("{}", lang_code),
-                        );
-                    }
+                        "messages.unknown_language"
+                    };
+                    state.set_status(state.t(key).replace("{}", lang_code), 4);
                 }
-                state.ui.status_message_expiry =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
             }
             "pixelate" => {
                 if let Some(pixel_str) = args.next() {
                     if let Ok(pixels) = pixel_str.parse::<u32>() {
                         state.ui.library_config.cover_img_pixels = pixels;
                         state.save_library_config();
-                        state.ui.status_message =
-                            Some(format!("Pixelate effect set to {}", pixels));
+                        set_status(state, format!("Pixelate effect set to {}", pixels));
 
                         // Transfer current track image to previous to prevent blanking during re-fetch
                         state.playback.previous_track_image =
@@ -615,55 +574,36 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                             return Some(AppEvent::ReloadHeaderImage);
                         }
                     } else {
-                        state.ui.status_message =
-                            Some("Invalid pixel value, must be a number".to_string());
+                        set_status(state, "Invalid pixel value, must be a number");
                     }
                 } else {
-                    state.ui.status_message = Some(format!(
-                        "Current pixelate value: {}",
-                        state.ui.library_config.cover_img_pixels
-                    ));
+                    let pixels = state.ui.library_config.cover_img_pixels;
+                    set_status(state, format!("Current pixelate value: {pixels}"));
                 }
-                state.ui.status_message_expiry =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
             }
             "autoupdate" => {
-                state.ui.library_config.auto_update = match args.next() {
-                    Some("on") => true,
-                    Some("off") => false,
-                    None => !state.ui.library_config.auto_update,
-                    Some(_) => {
-                        set_status(
-                            state,
-                            crate::i18n::t(
-                                "desktop.settings.updates.auto_usage",
-                                &state.ui.library_config.language,
-                            ),
-                        );
-                        return None;
-                    }
+                let Some(enabled) = parse_switch(args.next(), state.ui.library_config.auto_update)
+                else {
+                    set_status(state, state.t("desktop.settings.updates.auto_usage"));
+                    return None;
                 };
+                state.ui.library_config.auto_update = enabled;
                 state.save_library_config();
                 let key = if state.ui.library_config.auto_update {
                     "desktop.settings.updates.auto_on"
                 } else {
                     "desktop.settings.updates.auto_off"
                 };
-                set_status(
-                    state,
-                    crate::i18n::t(key, &state.ui.library_config.language),
-                );
+                set_status(state, state.t(key));
             }
             "tray" => {
-                state.ui.library_config.close_to_tray = match args.next() {
-                    Some("on") => true,
-                    Some("off") => false,
-                    None => !state.ui.library_config.close_to_tray,
-                    Some(_) => {
-                        set_status(state, "Usage: tray [on|off]");
-                        return None;
-                    }
+                let Some(enabled) =
+                    parse_switch(args.next(), state.ui.library_config.close_to_tray)
+                else {
+                    set_status(state, "Usage: tray [on|off]");
+                    return None;
                 };
+                state.ui.library_config.close_to_tray = enabled;
                 state.save_library_config();
                 set_status(
                     state,
@@ -679,109 +619,67 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                 if let Some(event) = crate::intent::global_search(state, &query) {
                     return Some(event);
                 }
-                state.ui.status_message = Some("Usage: search <query>".to_string());
-                state.ui.status_message_expiry =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                set_status(state, "Usage: search <query>");
             }
             "album" => {
-                use crate::app::ActiveView;
-                let mut album_id_opt = None;
-                if state.ui.active_view == ActiveView::TrackList {
-                    if state.ui.selected_track_index < state.data.tracks.len() {
-                        album_id_opt = state.data.tracks[state.ui.selected_track_index]
-                            .album_id
-                            .clone();
-                    }
-                } else if state.ui.active_view == ActiveView::Queue {
-                    if state.ui.selected_track_index < state.data.queue.len() {
-                        album_id_opt = state.data.queue[state.ui.selected_track_index]
-                            .album_id
-                            .clone();
-                    }
-                } else if state.ui.active_view == ActiveView::SearchResults
-                    && state.ui.active_search_tab == crate::app::SearchTab::Tracks
-                    && state.ui.selected_search_index < state.data.search_results.tracks.len()
+                if let Some(album_id) =
+                    crate::intent::focused_track(state).and_then(|track| track.album_id)
                 {
-                    album_id_opt = state.data.search_results.tracks[state.ui.selected_search_index]
-                        .album_id
-                        .clone();
-                }
-
-                if let Some(album_id) = album_id_opt {
                     let context = TrackListContext::album(
                         album_id.clone(),
                         "Album".to_string(),
                         String::new(),
                         None,
                     );
-                    state.begin_tracklist_load(context.clone());
-                    return Some(AppEvent::LoadContextTracks(context));
+                    return crate::intent::load_context(state, context);
                 } else {
-                    state.ui.status_message = Some("No album available for this track".to_string());
-                    state.ui.status_message_expiry =
-                        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                    set_status(state, "No album available for this track");
                 }
             }
-            "newplaylist" => {
+            "newplaylist" | "newlocalplaylist" => {
                 let name = args.collect::<Vec<&str>>().join(" ");
                 if !name.is_empty() {
-                    state.ui.status_message = Some(format!("Creating playlist '{}'...", name));
-                    state.ui.status_message_expiry =
-                        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
-                    return Some(AppEvent::CreatePlaylist(name));
-                }
-            }
-            "newlocalplaylist" => {
-                let name = args.collect::<Vec<&str>>().join(" ");
-                if !name.is_empty() {
-                    state.ui.status_message =
-                        Some(format!("Creating local playlist '{}'...", name));
-                    state.ui.status_message_expiry =
-                        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
-                    return Some(AppEvent::CreateLocalPlaylist(name));
+                    let local = cmd_name == "newlocalplaylist";
+                    let kind = if local { "local playlist" } else { "playlist" };
+                    set_status(state, format!("Creating {kind} '{name}'..."));
+                    return Some(if local {
+                        AppEvent::CreateLocalPlaylist(name)
+                    } else {
+                        AppEvent::CreatePlaylist(name)
+                    });
                 }
             }
             "localpath" => {
                 let path_text = unquote_path(command_remainder(cmd, "localpath"));
                 if path_text.is_empty() {
-                    state.ui.status_message =
-                        Some("Usage: localpath <absolute-folder-path>".to_string());
-                    state.ui.status_message_expiry =
-                        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                    set_status(state, "Usage: localpath <absolute-folder-path>");
                 } else {
                     let path = expand_home(path_text);
                     if !path.is_absolute() {
-                        state.ui.status_message = Some("Local path must be absolute".to_string());
-                        state.ui.status_message_expiry =
-                            Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                        set_status(state, "Local path must be absolute");
                     } else if !path.is_dir() {
-                        state.ui.status_message =
-                            Some("Local path must be an existing directory".to_string());
-                        state.ui.status_message_expiry =
-                            Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                        set_status(state, "Local path must be an existing directory");
                     } else {
                         state.ui.library_config.local_music_dir = Some(path.clone());
                         state.save_library_config();
                         state.compute_library_view();
-                        state.ui.status_message =
-                            Some(format!("Scanning local music in {}...", path.display()));
-                        state.ui.status_message_expiry =
-                            Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                        set_status(
+                            state,
+                            format!("Scanning local music in {}...", path.display()),
+                        );
                         return Some(AppEvent::ScanLocalLibrary(path));
                     }
                 }
             }
             "rescanlocal" => {
                 if let Some(path) = state.ui.library_config.local_music_dir.clone() {
-                    state.ui.status_message =
-                        Some(format!("Rescanning local music in {}...", path.display()));
-                    state.ui.status_message_expiry =
-                        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                    set_status(
+                        state,
+                        format!("Rescanning local music in {}...", path.display()),
+                    );
                     return Some(AppEvent::RescanLocalLibrary);
                 } else {
-                    state.ui.status_message = Some("No local music path configured".to_string());
-                    state.ui.status_message_expiry =
-                        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                    set_status(state, "No local music path configured");
                 }
             }
             "rename" => {
@@ -817,15 +715,10 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                             }
                             state.save_library_config();
                             state.compute_library_view();
-                            state.ui.status_message = Some(format!("Renamed folder to '{}'", name));
-                            state.ui.status_message_expiry =
-                                Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                            set_status(state, format!("Renamed folder to '{}'", name));
                         }
                         crate::models::LibraryNode::SpotifyFolder { .. } => {
-                            state.ui.status_message =
-                                Some("Spotify folders are renamed in Spotify".to_string());
-                            state.ui.status_message_expiry =
-                                Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                            set_status(state, "Spotify folders are renamed in Spotify");
                         }
                     }
                 }
@@ -846,36 +739,33 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                 }
                 state.ui.library_config.enable_visualizer = next_val;
                 state.save_library_config();
-                state.ui.status_message = Some(if next_val {
-                    "Visualizer: on".to_string()
-                } else {
-                    "Visualizer: off".to_string()
-                });
-                state.ui.status_message_expiry =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                set_status(
+                    state,
+                    if next_val {
+                        "Visualizer: on"
+                    } else {
+                        "Visualizer: off"
+                    },
+                );
             }
             "visbins" => {
-                if let Some(bins_str) = args.next() {
+                let message = if let Some(bins_str) = args.next() {
                     if let Ok(bins) = bins_str.parse::<usize>() {
                         if (5..=32).contains(&bins) {
                             state.ui.vis_bins = bins;
                             state.ui.library_config.vis_bins = bins;
                             state.save_library_config();
-                            state.ui.status_message =
-                                Some(format!("Visualizer bins set to {}", bins));
+                            format!("Visualizer bins set to {}", bins)
                         } else {
-                            state.ui.status_message =
-                                Some("Bins must be between 5 and 32".to_string());
+                            "Bins must be between 5 and 32".to_string()
                         }
                     } else {
-                        state.ui.status_message = Some("Invalid number".to_string());
+                        "Invalid number".to_string()
                     }
                 } else {
-                    state.ui.status_message =
-                        Some(format!("Current visbins: {}", state.ui.vis_bins));
-                }
-                state.ui.status_message_expiry =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                    format!("Current visbins: {}", state.ui.vis_bins)
+                };
+                set_status(state, message);
             }
             _ => {}
         }
@@ -1171,6 +1061,88 @@ mod tests {
 
         assert_eq!(state.ui.mode, AppMode::Normal);
         assert!(state.ui.command_buffer.is_empty());
+    }
+
+    #[test]
+    fn album_on_the_queue_view_opens_the_album_of_the_row_under_the_queue_cursor() {
+        use crate::app::{ActiveView, QueueTab};
+        let track = |id: &str, album: &str| crate::models::Track {
+            album_id: Some(album.to_string()),
+            ..crate::fixtures::track(id)
+        };
+        let mut state = AppState::new();
+        state.ui.active_view = ActiveView::Queue;
+        state.data.queue = vec![track("q0", "queued-0"), track("q1", "queued-1")];
+        state.data.recent_plays = vec![crate::history::PlayRecord {
+            track: track("r0", "recent-0"),
+            played_at: String::new(),
+            context: None,
+        }];
+        state.ui.selected_track_index = 0;
+        state.ui.selected_queue_index = 1;
+        let opened = |state: &mut AppState| match submit_command(state, "album") {
+            Some(AppEvent::LoadContextTracks(context)) => context.id,
+            _ => panic!("expected LoadContextTracks"),
+        };
+        assert_eq!(opened(&mut state), "queued-1");
+
+        state.ui.active_view = ActiveView::Queue;
+        state.ui.queue_tab = QueueTab::Recent;
+        state.ui.selected_queue_index = 0;
+        assert_eq!(opened(&mut state), "recent-0");
+    }
+
+    #[test]
+    fn seek_before_a_restored_session_starts_moves_its_resume_point() {
+        let mut state = AppState::new();
+        state.playback.playing_track_id = Some("a".to_string());
+        state.playback.duration_ms = 200_000;
+        state.playback.pending_resume = Some(crate::session::PendingResume {
+            track_id: "a".to_string(),
+            target: crate::models::PlaybackTarget::SpotifyTrack {
+                track_id: "a".to_string(),
+            },
+            progress_ms: 0,
+            queue: Vec::new(),
+        });
+        assert!(submit_command(&mut state, "seek 30").is_none());
+        assert_eq!(state.playback.pending_resume.unwrap().progress_ms, 30_000);
+        assert_eq!(state.playback.progress_ms, 30_000);
+    }
+
+    #[test]
+    fn pixelate_status_expires_in_a_track_list_and_bare_theme_or_lang_leave_the_status_alone() {
+        let mut state = AppState::new();
+        state.ui.active_view = crate::app::ActiveView::TrackList;
+        assert!(matches!(
+            submit_command(&mut state, "pixelate 0"),
+            Some(AppEvent::ReloadHeaderImage)
+        ));
+        assert!(state.ui.status_message_expiry.is_some());
+
+        for command in ["theme", "lang"] {
+            state.ui.status_message = Some("Refreshing library...".to_string());
+            state.ui.status_message_expiry = None;
+            submit_command(&mut state, command);
+            assert_eq!(
+                state.ui.status_message.as_deref(),
+                Some("Refreshing library...")
+            );
+            assert!(state.ui.status_message_expiry.is_none(), "{command}");
+        }
+    }
+
+    #[test]
+    fn sort_completes_every_mode_it_accepts() {
+        let mut state = AppState::new();
+        state.ui.command_buffer = "sort ".to_string();
+        let suggestions = generate_command_suggestions(&state);
+        for mode in [
+            "default", "alpha", "creator", "original", "title", "artist", "album", "duration",
+            "added", "addedby", "reverse",
+        ] {
+            assert!(suggestions.iter().any(|s| s == mode), "{mode}");
+        }
     }
 
     #[test]

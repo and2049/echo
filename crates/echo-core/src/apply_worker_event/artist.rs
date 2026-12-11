@@ -7,8 +7,6 @@ use crate::{
     models::{DiscographyFilter, DiscographyPage},
 };
 
-use super::misc::set_timed_status;
-
 pub fn handle_page_opened(
     state: &mut AppState,
     worker_tx: &mpsc::Sender<WorkerEvent>,
@@ -40,7 +38,6 @@ pub fn handle_page_opened(
     }
     state.ui.active_view = app::ActiveView::ArtistPage;
     state.ui.artist_page_album_index = 0;
-    state.data.artist_page_loading = true;
     state.data.artist_albums_loading = true;
     state.data.artist_top_tracks_loading = true;
     if let Some(url) = artist_image_url.as_ref() {
@@ -70,7 +67,6 @@ pub fn handle_albums_loaded(
     if filter == active {
         data.albums = page.albums.clone();
         state.data.artist_albums_loading = false;
-        state.data.artist_page_loading = false;
     }
     data.chips.insert(filter, page);
     let rows = data.top_tracks.len() + data.album_row_count(active);
@@ -85,13 +81,12 @@ pub fn handle_albums_load_failed(state: &mut AppState, artist_id: String, messag
         .is_some_and(|data| data.artist_id == artist_id)
     {
         state.data.artist_albums_loading = false;
-        state.data.artist_page_loading = false;
         let status = if message == "refresh already in progress" {
             "Artist albums refresh already in progress.".to_string()
         } else {
             format!("Artist albums failed: {message}")
         };
-        set_timed_status(state, status, 5);
+        state.set_status(status, 5);
     }
 }
 
@@ -101,7 +96,6 @@ pub fn handle_albums_rate_limited(state: &mut AppState, artist_id: String, retry
     {
         let has_cached_albums = !data.albums.is_empty();
         state.data.artist_albums_loading = false;
-        state.data.artist_page_loading = false;
         let message = if has_cached_albums {
             format!(
                 "Artist albums rate limited. Showing cached albums. Try again in {retry_after_secs}s."
@@ -109,7 +103,7 @@ pub fn handle_albums_rate_limited(state: &mut AppState, artist_id: String, retry
         } else {
             format!("Artist albums rate limited. Try again in {retry_after_secs}s.")
         };
-        set_timed_status(state, message, 5);
+        state.set_status(message, 5);
     }
 }
 
@@ -200,17 +194,7 @@ mod tests {
 
     fn one_album_page() -> DiscographyPage {
         DiscographyPage {
-            albums: vec![crate::models::Album {
-                id: "album".to_string(),
-                name: "Album".to_string(),
-                artists: "Artist".to_string(),
-                image_url: None,
-                thumb_url: None,
-                release_year: "2024".to_string(),
-                release_date: None,
-                track_count: None,
-                group: None,
-            }],
+            albums: vec![crate::fixtures::album("album", "Album")],
             has_more: true,
             total: 2,
         }
@@ -244,31 +228,16 @@ mod tests {
         assert!(!state.data.artist_albums_loading);
     }
 
-    fn sample_track(id: &str) -> crate::models::Track {
-        crate::models::Track {
-            explicit: false,
-            added_by: None,
-            id: id.to_string(),
-            source: crate::models::TrackSource::Spotify,
-            local_path: None,
-            name: id.to_string(),
-            artist: String::new(),
-            album: String::new(),
-            added_at: None,
-            duration_ms: 1000,
-            image_url: None,
-            album_id: None,
-            artist_id: None,
-            artists: Vec::new(),
-        }
-    }
-
     #[tokio::test]
     async fn stale_top_tracks_are_ignored() {
         let mut state = AppState::new();
         state.begin_artist_page_load("current".to_string(), "Current".to_string(), None);
 
-        handle_top_tracks_loaded(&mut state, "stale".to_string(), vec![sample_track("t")]);
+        handle_top_tracks_loaded(
+            &mut state,
+            "stale".to_string(),
+            vec![crate::fixtures::track("t")],
+        );
 
         assert!(
             state
@@ -290,7 +259,6 @@ mod tests {
 
         assert!(matches!(state.ui.active_view, app::ActiveView::ArtistPage));
         assert!(!state.data.artist_albums_loading);
-        assert!(!state.data.artist_page_loading);
 
         handle_albums_loaded(
             &mut state,

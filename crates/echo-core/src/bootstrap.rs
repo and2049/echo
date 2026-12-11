@@ -34,7 +34,31 @@ pub fn init() -> Bootstrap {
     });
 
     let config = AppConfig::load();
-    let mut state = AppState::new();
+    let mut state = initial_state(&config, &worker_tx);
+
+    if config.spotify_credentials.is_some() {
+        state.ui.mode = AppMode::Authenticating;
+        let _ = app_tx.send(AppEvent::StartAuth);
+    } else if config.library.local_music_dir.is_some() {
+        state.ui.mode = AppMode::Normal;
+    } else {
+        state.ui.mode = AppMode::Setup;
+    }
+    if let Some(path) = config.library.local_music_dir.clone() {
+        let _ = app_tx.send(AppEvent::StartLocalLibraryAutoRefresh(path));
+    }
+
+    Bootstrap {
+        state,
+        config,
+        app_tx,
+        app_rx,
+        worker_tx,
+    }
+}
+
+fn initial_state(config: &AppConfig, worker_tx: &mpsc::Sender<WorkerEvent>) -> AppState {
+    let mut state = AppState::from_config(config);
     AppConfig::with_cache(|cache| {
         state.data.liked_tracks = cache.liked_tracks.clone();
         if let Some(playlists) = cache.get_playlists() {
@@ -55,28 +79,30 @@ pub fn init() -> Bootstrap {
     });
     state.data.play_history = crate::history::load();
     crate::history::rebuild_recent(&mut state);
-    state.ui.library_config = config.library.clone();
     if let Some(session) = crate::session::load() {
-        crate::session::restore(&mut state, session, &worker_tx);
+        crate::session::restore(&mut state, session, worker_tx);
     }
+    state
+}
 
-    if config.spotify_credentials.is_some() {
-        state.ui.mode = AppMode::Authenticating;
-        let _ = app_tx.send(AppEvent::StartAuth);
-    } else if config.library.local_music_dir.is_some() {
-        state.ui.mode = AppMode::Normal;
-    } else {
-        state.ui.mode = AppMode::Setup;
-    }
-    if let Some(path) = config.library.local_music_dir.clone() {
-        let _ = app_tx.send(AppEvent::StartLocalLibraryAutoRefresh(path));
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Scheme, ThemeMode};
 
-    Bootstrap {
-        state,
-        config,
-        app_tx,
-        app_rx,
-        worker_tx,
+    #[tokio::test]
+    async fn a_theme_picked_before_appearance_modes_keeps_its_look_after_startup() {
+        let mut config = AppConfig::default();
+        config.library.active_theme = Some("chime".to_string());
+        let (worker_tx, _worker_rx) = mpsc::channel(8);
+        let state = initial_state(&config, &worker_tx);
+        let library = &state.ui.library_config;
+        assert_eq!(library.theme_mode, Some(ThemeMode::Light));
+        assert_eq!(library.light_theme.as_deref(), Some("chime"));
+        assert_eq!(
+            crate::theme::active_scheme(library, Scheme::Dark),
+            Scheme::Light
+        );
+        assert_eq!(library.active_theme.as_deref(), Some("chime"));
     }
 }

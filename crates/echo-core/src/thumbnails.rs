@@ -41,9 +41,13 @@ pub enum ThumbState {
     Failed,
 }
 
+/// Keyed by url, then by tier, so the per-row lookups during rendering borrow the url instead
+/// of building a key.
 #[derive(Default)]
 pub struct ThumbnailCache {
-    pub entries: HashMap<(String, ThumbTier), ThumbState>,
+    entries: HashMap<String, [Option<ThumbState>; 2]>,
+    /// Requests from the current frame, in order. Bounded by the rows on screen and emptied by
+    /// every `drain_pending`, so a linear search is cheaper than a second map.
     pending: Vec<(String, ThumbTier)>,
     disk_pruned: bool,
 }
@@ -52,25 +56,29 @@ impl ThumbnailCache {
     /// Called from the renderer for each visible row whose thumbnail is not
     /// yet loaded. Actual spawning happens later in `drain_pending`.
     pub fn request(&mut self, url: &str, tier: ThumbTier) {
-        let key = (url.to_string(), tier);
-        if self.entries.contains_key(&key) || self.pending.contains(&key) {
+        let pending = || self.pending.iter().any(|(u, t)| u == url && *t == tier);
+        if self.get(url, tier).is_some() || pending() {
             return;
         }
-        self.pending.push(key);
-    }
-
-    /// Whether any request is waiting for `drain_pending`.
-    pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+        self.pending.push((url.to_string(), tier));
     }
 
     pub fn get(&self, url: &str, tier: ThumbTier) -> Option<&ThumbState> {
-        self.entries.get(&(url.to_string(), tier))
+        self.entries.get(url)?[tier as usize].as_ref()
+    }
+
+    pub fn insert(&mut self, url: String, tier: ThumbTier, state: ThumbState) {
+        self.entries.entry(url).or_default()[tier as usize] = Some(state);
+    }
+
+    fn states(&self) -> impl Iterator<Item = &ThumbState> {
+        self.entries
+            .values()
+            .flat_map(|tiers| tiers.iter().flatten())
     }
 
     fn loading_count(&self) -> usize {
-        self.entries
-            .values()
+        self.states()
             .filter(|s| matches!(s, ThumbState::Loading))
             .count()
     }
@@ -80,11 +88,19 @@ impl ThumbnailCache {
     /// reload cheaply from the disk byte cache when they scroll back on
     /// screen.
     fn evict_if_needed(&mut self, keep: &[(String, ThumbTier)]) {
-        if self.entries.len() <= MAX_MEMORY_ENTRIES {
+        if self.states().count() <= MAX_MEMORY_ENTRIES {
             return;
         }
-        self.entries.retain(|url, state| {
-            matches!(state, ThumbState::Loading) || keep.iter().any(|k| k == url)
+        self.entries.retain(|url, tiers| {
+            for tier in [ThumbTier::Small, ThumbTier::Card] {
+                let slot = &mut tiers[tier as usize];
+                let kept = matches!(slot, None | Some(ThumbState::Loading))
+                    || keep.iter().any(|(u, t)| u == url && *t == tier);
+                if !kept {
+                    *slot = None;
+                }
+            }
+            tiers.iter().any(Option::is_some)
         });
     }
 }
@@ -108,18 +124,9 @@ pub fn disk_path(url: &str) -> PathBuf {
             None => segment.to_string(),
         }
     } else {
-        format!("{:016x}", fnv1a(url.as_bytes()))
+        format!("{:016x}", crate::models::fnv1a_64(url.as_bytes()))
     };
     thumbs_dir().join(name)
-}
-
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for &b in bytes {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
 }
 
 /// Keep the disk cache bounded: delete oldest files by mtime past the cap.
@@ -168,14 +175,13 @@ pub fn drain_pending(state: &mut AppState, tx: &mpsc::Sender<WorkerEvent>) {
         if slots == 0 {
             break;
         }
-        if state.ui.thumbnails.entries.contains_key(key) {
+        if state.ui.thumbnails.get(&key.0, key.1).is_some() {
             continue;
         }
         state
             .ui
             .thumbnails
-            .entries
-            .insert(key.clone(), ThumbState::Loading);
+            .insert(key.0.clone(), key.1, ThumbState::Loading);
         crate::image_tasks::spawn_thumbnail_processing(key.0.clone(), key.1, tx.clone());
         slots -= 1;
     }
@@ -211,14 +217,34 @@ mod tests {
                 ("same".into(), ThumbTier::Card)
             ]
         );
-        cache
-            .entries
-            .insert(("same".into(), ThumbTier::Small), ThumbState::Failed);
+        cache.insert("same".into(), ThumbTier::Small, ThumbState::Failed);
         assert!(matches!(
             cache.get("same", ThumbTier::Small),
             Some(ThumbState::Failed)
         ));
         assert!(cache.get("same", ThumbTier::Card).is_none());
+    }
+
+    #[test]
+    fn eviction_past_the_cap_keeps_loading_and_requested_entries_per_tier() {
+        let mut cache = ThumbnailCache::default();
+        let failed = || ThumbState::Failed;
+        for n in 0..MAX_MEMORY_ENTRIES {
+            cache.insert(format!("url-{n}"), ThumbTier::Small, failed());
+        }
+        cache.evict_if_needed(&[]);
+        assert_eq!(cache.states().count(), MAX_MEMORY_ENTRIES);
+
+        cache.insert("url-0".into(), ThumbTier::Card, ThumbState::Loading);
+        cache.evict_if_needed(&[("url-1".into(), ThumbTier::Small)]);
+        assert_eq!(cache.states().count(), 2);
+        assert!(matches!(
+            cache.get("url-0", ThumbTier::Card),
+            Some(ThumbState::Loading)
+        ));
+        assert!(cache.get("url-0", ThumbTier::Small).is_none());
+        assert!(cache.get("url-1", ThumbTier::Small).is_some());
+        assert!(cache.get("url-2", ThumbTier::Small).is_none());
     }
 
     #[tokio::test]
@@ -241,7 +267,7 @@ mod tests {
         state.ui.thumbnails.request(&url, ThumbTier::Card);
         drain_pending(&mut state, &tx);
         assert_eq!(state.ui.thumbnails.loading_count(), 2);
-        assert!(!state.ui.thumbnails.has_pending());
+        assert!(state.ui.thumbnails.pending.is_empty());
         for _ in 0..2 {
             let event = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
                 .await
@@ -257,8 +283,8 @@ mod tests {
             assert_eq!(artwork.height, tier.edge() * 3 / 4);
             state.ui.thumbnails.request(&url, tier);
         }
-        assert_eq!(state.ui.thumbnails.entries.len(), 2);
-        assert!(!state.ui.thumbnails.has_pending());
+        assert_eq!(state.ui.thumbnails.states().count(), 2);
+        assert!(state.ui.thumbnails.pending.is_empty());
         assert_eq!(tokio::fs::read(&path).await.unwrap(), bytes.into_inner());
         tokio::fs::remove_file(path).await.unwrap();
     }
@@ -304,9 +330,7 @@ mod tests {
         cache.request("a", ThumbTier::Small);
         cache.request("a", ThumbTier::Small);
         assert_eq!(cache.pending.len(), 1);
-        cache
-            .entries
-            .insert(("b".to_string(), ThumbTier::Small), ThumbState::Failed);
+        cache.insert("b".to_string(), ThumbTier::Small, ThumbState::Failed);
         cache.request("b", ThumbTier::Small);
         assert_eq!(cache.pending.len(), 1);
     }
@@ -315,22 +339,15 @@ mod tests {
     fn eviction_keeps_loading_and_visible() {
         let mut cache = ThumbnailCache::default();
         for i in 0..(MAX_MEMORY_ENTRIES + 10) {
-            cache
-                .entries
-                .insert((format!("u{i}"), ThumbTier::Small), ThumbState::Failed);
+            cache.insert(format!("u{i}"), ThumbTier::Small, ThumbState::Failed);
         }
-        cache.entries.insert(
-            ("loading".to_string(), ThumbTier::Card),
-            ThumbState::Loading,
-        );
-        cache
-            .entries
-            .insert(("u1".to_string(), ThumbTier::Card), ThumbState::Failed);
+        cache.insert("loading".to_string(), ThumbTier::Card, ThumbState::Loading);
+        cache.insert("u1".to_string(), ThumbTier::Card, ThumbState::Failed);
         let visible = vec![("u1".to_string(), ThumbTier::Card)];
         cache.evict_if_needed(&visible);
         assert!(cache.get("loading", ThumbTier::Card).is_some());
         assert!(cache.get("u1", ThumbTier::Card).is_some());
         assert!(cache.get("u1", ThumbTier::Small).is_none());
-        assert!(cache.entries.len() <= 2);
+        assert!(cache.states().count() <= 2);
     }
 }

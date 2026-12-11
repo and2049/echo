@@ -3,11 +3,9 @@ use tokio::sync::mpsc;
 use crate::{
     app::{self, AppState},
     events::WorkerEvent,
-    i18n, image_tasks,
+    image_tasks,
     models::{SearchResults, Track, TrackListContext},
 };
-
-use super::misc::set_timed_status;
 
 pub fn handle_home_feed_finished(
     state: &mut AppState,
@@ -117,7 +115,7 @@ pub fn handle_liked_songs_updated(
 }
 
 pub fn handle_tracks_load_failed(state: &mut AppState, message: String) {
-    set_timed_status(state, format!("Unable to load tracks: {message}"), 5);
+    state.set_status(format!("Unable to load tracks: {message}"), 5);
 }
 
 pub fn handle_search_results_loaded(state: &mut AppState, results: SearchResults) {
@@ -165,9 +163,9 @@ pub fn reconcile_manual_queue(manual: &mut Vec<String>, queue: &[Track]) {
 pub fn handle_tracks_queued(state: &mut AppState, track_ids: Vec<String>) {
     let count = track_ids.len();
     state.data.manual_queue.extend(track_ids);
-    set_timed_status(
-        state,
-        i18n::t("messages.added_to_queue", &state.ui.library_config.language)
+    state.set_status(
+        state
+            .t("messages.added_to_queue")
             .replace("{}", &count.to_string()),
         3,
     );
@@ -323,17 +321,12 @@ mod tests {
         let mut state = AppState::new();
         let context = TrackListContext::album("a".into(), "A".into(), "Artist".into(), None);
         state.begin_tracklist_load(context.clone());
-        state.data.tracks = vec![sample_track("a"), sample_track("b")];
+        state.data.tracks = vec![track("a"), track("b")];
         state.data.original_tracks = state.data.tracks.clone();
         crate::intent::sort_by_column(&mut state, TrackSort::Title);
         crate::intent::sort_by_column(&mut state, TrackSort::Title);
         let (tx, _) = mpsc::channel(1);
-        handle_tracks_loaded(
-            &mut state,
-            &tx,
-            vec![sample_track("a"), sample_track("b")],
-            context,
-        );
+        handle_tracks_loaded(&mut state, &tx, vec![track("a"), track("b")], context);
         assert_eq!(state.data.tracks[0].id, "b");
         assert_eq!(state.data.tracks[state.ui.selected_track_index].id, "a");
         handle_tracks_loaded(
@@ -351,7 +344,7 @@ mod tests {
         let mut state = AppState::new();
         let album = TrackListContext::album("a".into(), "A".into(), "Artist".into(), None);
         state.begin_tracklist_load(album);
-        handle_liked_songs_updated(&mut state, &tx, vec![sample_track("x")], Some(1));
+        handle_liked_songs_updated(&mut state, &tx, vec![track("x")], Some(1));
         assert!(state.data.tracks.is_empty());
 
         let liked = TrackListContext::playlist(
@@ -362,17 +355,12 @@ mod tests {
             None,
         );
         state.begin_tracklist_load(liked);
-        handle_liked_songs_updated(
-            &mut state,
-            &tx,
-            vec![sample_track("x"), sample_track("y")],
-            Some(3),
-        );
+        handle_liked_songs_updated(&mut state, &tx, vec![track("x"), track("y")], Some(3));
         state.ui.selected_track_index = 1;
         handle_liked_songs_updated(
             &mut state,
             &tx,
-            vec![sample_track("new"), sample_track("x"), sample_track("y")],
+            vec![track("new"), track("x"), track("y")],
             Some(4),
         );
         assert_eq!(state.data.tracks.len(), 3);
@@ -383,26 +371,8 @@ mod tests {
     }
 
     use super::*;
-    use crate::models::{BrowseNode, TrackSource};
-
-    fn sample_track(id: &str) -> Track {
-        Track {
-            explicit: false,
-            added_by: None,
-            id: id.to_string(),
-            source: TrackSource::Spotify,
-            local_path: None,
-            name: id.to_string(),
-            artist: String::new(),
-            album: String::new(),
-            added_at: None,
-            duration_ms: 1000,
-            image_url: None,
-            album_id: None,
-            artist_id: None,
-            artists: Vec::new(),
-        }
-    }
+    use crate::fixtures::track;
+    use crate::models::BrowseNode;
 
     fn ids(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|id| id.to_string()).collect()
@@ -411,17 +381,14 @@ mod tests {
     #[test]
     fn manual_queue_keeps_the_ids_still_heading_the_fetched_queue() {
         let mut manual = ids(&["a", "b", "c"]);
-        reconcile_manual_queue(
-            &mut manual,
-            &[sample_track("b"), sample_track("c"), sample_track("ctx")],
-        );
+        reconcile_manual_queue(&mut manual, &[track("b"), track("c"), track("ctx")]);
         assert_eq!(manual, ids(&["b", "c"]));
     }
 
     #[test]
     fn manual_queue_clears_when_nothing_heads_the_fetched_queue() {
         let mut manual = ids(&["a", "b"]);
-        reconcile_manual_queue(&mut manual, &[sample_track("ctx")]);
+        reconcile_manual_queue(&mut manual, &[track("ctx")]);
         assert!(manual.is_empty());
     }
 
@@ -429,17 +396,16 @@ mod tests {
     fn manual_queue_survives_the_fetch_cap() {
         let all: Vec<String> = (0..25).map(|i| i.to_string()).collect();
         let mut manual = all.clone();
-        let fetched: Vec<Track> = all.iter().take(20).map(|id| sample_track(id)).collect();
+        let fetched: Vec<Track> = all.iter().take(20).map(|id| track(id)).collect();
         reconcile_manual_queue(&mut manual, &fetched);
         assert_eq!(manual, all);
     }
 
     #[test]
     fn queue_load_reconciles_what_tracks_queued_recorded() {
-        crate::i18n::init();
         let mut state = AppState::new();
         handle_tracks_queued(&mut state, ids(&["a", "b"]));
-        handle_queue_loaded(&mut state, vec![sample_track("b"), sample_track("ctx")]);
+        handle_queue_loaded(&mut state, vec![track("b"), track("ctx")]);
         assert_eq!(state.data.manual_queue, ids(&["b"]));
         assert_eq!(state.data.queue.len(), 2);
     }
@@ -448,12 +414,9 @@ mod tests {
     fn queue_reload_keeps_the_cursor_in_range_instead_of_resetting_it() {
         let mut state = AppState::new();
         state.ui.selected_queue_index = 5;
-        handle_queue_loaded(&mut state, vec![sample_track("a"), sample_track("b")]);
+        handle_queue_loaded(&mut state, vec![track("a"), track("b")]);
         assert_eq!(state.ui.selected_queue_index, 1);
-        handle_queue_loaded(
-            &mut state,
-            vec![sample_track("a"), sample_track("b"), sample_track("c")],
-        );
+        handle_queue_loaded(&mut state, vec![track("a"), track("b"), track("c")]);
         assert_eq!(state.ui.selected_queue_index, 1);
     }
 
@@ -464,7 +427,7 @@ mod tests {
         assert!(crate::intent::open_top_tracks(&mut state).is_some());
         assert_eq!(state.ui.pending_browse_open, Some(BrowseNode::TopTracks));
 
-        handle_top_tracks_loaded(&mut state, vec![sample_track("t")]);
+        handle_top_tracks_loaded(&mut state, vec![track("t")]);
 
         assert_eq!(state.ui.pending_browse_open, None);
         assert_eq!(state.ui.active_view, app::ActiveView::TrackList);
@@ -476,7 +439,7 @@ mod tests {
         let mut state = AppState::new();
         let view_before = state.ui.active_view;
 
-        handle_top_tracks_loaded(&mut state, vec![sample_track("t")]);
+        handle_top_tracks_loaded(&mut state, vec![track("t")]);
 
         assert_eq!(state.ui.active_view, view_before);
         assert!(state.data.tracks.is_empty());
@@ -485,14 +448,11 @@ mod tests {
     #[test]
     fn top_tracks_load_refreshes_an_open_generated_list_in_place() {
         let mut state = AppState::new();
-        state.data.top_tracks = vec![sample_track("old")];
+        state.data.top_tracks = vec![track("old")];
         crate::intent::open_top_tracks(&mut state);
         let history_depth = state.ui.view_history.len();
 
-        handle_top_tracks_loaded(
-            &mut state,
-            vec![sample_track("new-a"), sample_track("new-b")],
-        );
+        handle_top_tracks_loaded(&mut state, vec![track("new-a"), track("new-b")]);
 
         assert_eq!(state.ui.active_view, app::ActiveView::TrackList);
         assert_eq!(state.data.tracks.len(), 2);
@@ -505,14 +465,7 @@ mod tests {
         let mut state = AppState::new();
         let view_before = state.ui.active_view;
 
-        handle_top_artists_loaded(
-            &mut state,
-            vec![crate::models::Artist {
-                id: "a".to_string(),
-                name: "A".to_string(),
-                image_url: None,
-            }],
-        );
+        handle_top_artists_loaded(&mut state, vec![crate::fixtures::artist("a", "A")]);
 
         assert_eq!(state.data.top_artists.len(), 1);
         assert_eq!(state.ui.active_view, view_before);

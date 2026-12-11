@@ -102,10 +102,6 @@ pub fn join_names(names: &[String], conjunction: &str) -> String {
     }
 }
 
-pub fn format_duration(duration_ms: u64) -> String {
-    format_duration_with(duration_ms, &|key| crate::i18n::t(key, "en"))
-}
-
 pub fn format_duration_with(duration_ms: u64, tr: &impl Fn(&str) -> String) -> String {
     let seconds = duration_ms / 1000;
     let (key, first, second) = if seconds >= 3600 {
@@ -124,10 +120,6 @@ pub fn format_duration_with(duration_ms: u64, tr: &impl Fn(&str) -> String) -> S
     tr(key)
         .replace("{a}", &first.to_string())
         .replace("{b}", &second.to_string())
-}
-
-pub fn format_added_at(now: DateTime<Utc>, added_at: &str) -> String {
-    format_added_at_with(now, added_at, &|key| crate::i18n::t(key, "en"))
 }
 
 pub fn format_added_at_with(
@@ -155,9 +147,12 @@ pub fn format_added_at_with(
 mod tests {
     use super::*;
 
+    fn en(key: &str) -> String {
+        crate::i18n::t(key, "en")
+    }
+
     #[test]
     fn header_summary_uses_reported_count_and_kind_specific_credits() {
-        crate::i18n::init();
         let tr = |key: &str| crate::i18n::t(key, "en");
         let mut context = TrackListContext::playlist(
             "p".into(),
@@ -188,14 +183,13 @@ mod tests {
 
     #[test]
     fn duration_formats_boundaries_and_large_totals() {
-        crate::i18n::init();
         for (ms, expected) in [
             (0, "0 min 0 sec"),
             (2712000, "45 min 12 sec"),
             (3600000, "1 hr 0 min"),
             (7980000, "2 hr 13 min"),
         ] {
-            assert_eq!(format_duration(ms), expected);
+            assert_eq!(format_duration_with(ms, &en), expected);
         }
         assert_eq!(total_duration(&[]), 0);
         let track: Track = serde_json::from_value(serde_json::json!({"id":"a", "name":"a", "artist":"a", "duration_ms":u32::MAX,"image_url":null,"album_id":null})).unwrap();
@@ -207,7 +201,6 @@ mod tests {
 
     #[test]
     fn added_dates_cover_all_buckets_and_invalid_input() {
-        crate::i18n::init();
         let now = "2026-02-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
         for (seconds, expected) in [
             (0, "0 seconds ago"),
@@ -220,16 +213,17 @@ mod tests {
             (2419200, "Jan 4, 2026"),
         ] {
             assert_eq!(
-                format_added_at(
+                format_added_at_with(
                     now,
-                    &(now - chrono::Duration::seconds(seconds)).to_rfc3339()
+                    &(now - chrono::Duration::seconds(seconds)).to_rfc3339(),
+                    &en
                 ),
                 expected
             );
         }
-        assert_eq!(format_added_at(now, "invalid"), "—");
+        assert_eq!(format_added_at_with(now, "invalid", &en), "—");
         assert_eq!(
-            format_added_at(now, "2027-01-01T00:00:00Z"),
+            format_added_at_with(now, "2027-01-01T00:00:00Z", &en),
             "0 seconds ago"
         );
     }

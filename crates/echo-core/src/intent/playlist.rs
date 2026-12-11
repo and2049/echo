@@ -214,26 +214,16 @@ pub fn drop_tracks_in_tracklist(
         return None;
     }
     if state.ui.track_sort != crate::app::TrackSort::Original || !state.ui.track_sort_ascending {
-        state.ui.status_message = Some(crate::i18n::t(
-            "messages.reorder_requires_original",
-            &state.ui.library_config.language,
-        ));
-        state.ui.status_message_expiry =
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+        state.set_status(state.t("messages.reorder_requires_original"), 3);
         return None;
     }
     let playlist = Playlist {
-        description: None,
-        public: None,
-        collaborative: false,
-        track_count: None,
-        snapshot_id: None,
         id: context.id.clone(),
         name: context.title.clone(),
         owner: context.subtitle.clone(),
         owner_id: context.owner_id.clone().unwrap_or_default(),
         image_url: context.image_url.clone(),
-        thumb_url: None,
+        ..Default::default()
     };
     let position = index.unwrap_or(len).min(len);
     crate::action_menu::stage_playlist_add_at(state, &playlist, tracks, Some(position))
@@ -487,22 +477,7 @@ mod tests {
     }
 
     fn track(id: &str) -> Track {
-        Track {
-            explicit: false,
-            added_by: None,
-            id: id.to_string(),
-            source: TrackSource::Spotify,
-            local_path: None,
-            name: id.to_string(),
-            artist: "Artist".to_string(),
-            album: String::new(),
-            added_at: None,
-            duration_ms: 1000,
-            image_url: None,
-            album_id: None,
-            artist_id: None,
-            artists: Vec::new(),
-        }
+        crate::fixtures::track_by(id, "Artist")
     }
 
     fn playlist_state() -> AppState {

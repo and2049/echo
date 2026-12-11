@@ -91,32 +91,17 @@ pub fn load() -> Option<PlaybackSession> {
 }
 
 pub fn load_from(path: &Path) -> Option<PlaybackSession> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    crate::config::read_json(path)
 }
 
 pub fn save_to(path: &Path, session: &PlaybackSession) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(path, serde_json::to_string(session)?)?;
-    Ok(())
+    crate::config::write_file(path, serde_json::to_string(session)?)
 }
 
 /// What the running state would save, or `None` while nothing has played yet.
 pub fn snapshot(state: &AppState) -> Option<PlaybackSession> {
     let playback = &state.playback;
-    let item = PlaybackItem {
-        id: playback.playing_track_id.clone()?,
-        source: playback.playing_track_source.unwrap_or_default(),
-        local_path: playback.playing_track_local_path.clone(),
-        title: playback.playing_track_title.clone(),
-        artist: playback.playing_track_artist.clone(),
-        duration_ms: playback.duration_ms,
-        image_url: playback.playing_track_image_url.clone(),
-        album_id: playback.playing_track_album_id.clone(),
-        artist_id: playback.playing_track_artist_id.clone(),
-    };
+    let item = playback.item()?;
     let queue = state
         .data
         .queue
@@ -191,15 +176,7 @@ pub fn restore(
     let queue_ids: Vec<String> = queue.iter().map(|track| track.id.clone()).collect();
     let playback = &mut state.playback;
     playback.is_playing = false;
-    playback.playing_track_id = Some(item.id.clone());
-    playback.playing_track_title = item.title.clone();
-    playback.playing_track_artist = item.artist.clone();
-    playback.playing_track_album_id = item.album_id.clone();
-    playback.playing_track_artist_id = item.artist_id.clone();
-    playback.playing_track_source = Some(item.source);
-    playback.playing_track_local_path = item.local_path.clone();
-    playback.playing_track_image_url = item.image_url.clone();
-    playback.duration_ms = item.duration_ms;
+    playback.set_item(&item);
     playback.progress_ms = progress_ms;
     playback.playing_context = context.clone();
     playback.is_shuffled = is_shuffled;
@@ -266,6 +243,7 @@ pub fn complete_resume(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::track_by;
 
     fn item(id: &str) -> PlaybackItem {
         PlaybackItem {
@@ -281,25 +259,6 @@ mod tests {
         }
     }
 
-    fn track(id: &str) -> Track {
-        Track {
-            explicit: false,
-            added_by: None,
-            id: id.to_string(),
-            source: TrackSource::Spotify,
-            local_path: None,
-            name: id.to_string(),
-            artist: "artist".to_string(),
-            album: String::new(),
-            added_at: None,
-            duration_ms: 1000,
-            image_url: None,
-            album_id: None,
-            artist_id: None,
-            artists: Vec::new(),
-        }
-    }
-
     fn session() -> PlaybackSession {
         PlaybackSession {
             item: item("a"),
@@ -310,7 +269,7 @@ mod tests {
             progress_ms: 65_000,
             is_shuffled: true,
             repeat_mode: "Context".to_string(),
-            queue: vec![track("q1"), track("q2")],
+            queue: vec![track_by("q1", "artist"), track_by("q2", "artist")],
         }
     }
 

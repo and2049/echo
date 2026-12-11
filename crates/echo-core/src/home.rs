@@ -11,15 +11,16 @@ use crate::{
     models::{Album, Artist, Playlist, TopItemsRange, Track},
 };
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum HomeItemKind {
+    #[default]
     Playlist,
     Album,
     Artist,
     Track,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HomeItem {
     pub id: String,
     pub kind: HomeItemKind,
@@ -155,8 +156,7 @@ impl From<&Playlist> for HomeItem {
             subtitle: value.owner.clone(),
             image_url: value.image_url.clone(),
             owner_id: Some(value.owner_id.clone()),
-            track: None,
-            release_year: None,
+            ..Default::default()
         }
     }
 }
@@ -169,9 +169,8 @@ impl From<&Album> for HomeItem {
             title: value.name.clone(),
             subtitle: value.artists.clone(),
             image_url: value.image_url.clone(),
-            owner_id: None,
-            track: None,
             release_year: Some(value.release_year.clone()),
+            ..Default::default()
         }
     }
 }
@@ -182,11 +181,8 @@ impl From<&Artist> for HomeItem {
             id: value.id.clone(),
             kind: HomeItemKind::Artist,
             title: value.name.clone(),
-            subtitle: String::new(),
             image_url: value.image_url.clone(),
-            owner_id: None,
-            track: None,
-            release_year: None,
+            ..Default::default()
         }
     }
 }
@@ -199,9 +195,8 @@ impl From<&Track> for HomeItem {
             title: value.name.clone(),
             subtitle: value.artist.clone(),
             image_url: value.image_url.clone(),
-            owner_id: None,
             track: Some(value.clone()),
-            release_year: None,
+            ..Default::default()
         }
     }
 }
@@ -248,9 +243,7 @@ pub fn resolve_recent_context(
             title: track.album.clone(),
             subtitle: track.artist.clone(),
             image_url: track.image_url.clone(),
-            owner_id: None,
-            track: None,
-            release_year: None,
+            ..Default::default()
         },
         HomeItemKind::Artist => artists
             .iter()
@@ -265,11 +258,7 @@ pub fn resolve_recent_context(
                         id: id.into(),
                         kind: HomeItemKind::Artist,
                         title: artist.name.clone(),
-                        subtitle: String::new(),
-                        image_url: None,
-                        owner_id: None,
-                        track: None,
-                        release_year: None,
+                        ..Default::default()
                     })
             })?,
         HomeItemKind::Track => return None,
@@ -303,12 +292,8 @@ pub fn home_shelves(state: &AppState) -> Vec<HomeShelf> {
     let mut quick = vec![HomeItem {
         id: "LIKED_SONGS".into(),
         kind: HomeItemKind::Playlist,
-        title: String::new(),
-        subtitle: String::new(),
-        image_url: None,
         owner_id: state.data.user_id.clone(),
-        track: None,
-        release_year: None,
+        ..Default::default()
     }];
     let mut seen = HashSet::from([(HomeItemKind::Playlist, "LIKED_SONGS".to_string())]);
     quick.extend(
@@ -535,23 +520,12 @@ mod tests {
             .recent_contexts
             .insert(1, state.data.recent_contexts[0].clone());
         state.data.playlists = vec![serde_json::from_value(serde_json::json!({"id":"made","name":"Made","owner":"Spotify","owner_id":"spotify","image_url":null})).unwrap()];
-        state.data.top_artists = vec![Artist {
-            id: "artist".into(),
-            name: "Artist".into(),
-            image_url: None,
-        }];
+        state.data.top_artists = vec![crate::fixtures::artist("artist", "Artist")];
         state.data.top_tracks = vec![track(); 20];
         state.data.whats_new = vec![
             Album {
-                id: "release".into(),
-                name: "Release".into(),
-                artists: "Artist".into(),
-                image_url: None,
-                thumb_url: None,
                 release_year: "2026".into(),
-                release_date: None,
-                track_count: None,
-                group: None
+                ..crate::fixtures::album("release", "Release")
             };
             20
         ];

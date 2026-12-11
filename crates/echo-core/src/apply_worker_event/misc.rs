@@ -6,9 +6,7 @@ use crate::{
 };
 
 pub fn set_timed_status(state: &mut AppState, message: String, seconds: u64) {
-    state.ui.status_message = Some(message);
-    state.ui.status_message_expiry =
-        Some(std::time::Instant::now() + std::time::Duration::from_secs(seconds));
+    state.set_status(message, seconds);
 }
 
 pub fn handle_force_context_refresh(state: &AppState, app_tx: &mpsc::UnboundedSender<AppEvent>) {
@@ -29,7 +27,7 @@ pub fn handle_api_request_failed(state: &mut AppState, label: String, message: S
     } else {
         format!("{label} failed: {message}")
     };
-    set_timed_status(state, text, 5);
+    state.set_status(text, 5);
 }
 
 pub fn handle_audio_output_unavailable(state: &mut AppState, message: String) {
@@ -48,14 +46,7 @@ pub fn handle_audio_output_recovered(state: &mut AppState) {
 
 pub fn handle_sleep_timer_expired(state: &mut AppState) {
     state.playback.is_playing = false;
-    set_timed_status(
-        state,
-        crate::i18n::t(
-            "messages.sleep_timer_expired",
-            &state.ui.library_config.language,
-        ),
-        5,
-    );
+    state.set_status(state.t("messages.sleep_timer_expired"), 5);
 }
 
 #[cfg(test)]

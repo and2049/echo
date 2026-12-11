@@ -49,7 +49,7 @@ pub struct PlayingContext {
     pub is_album: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Playlist {
     #[serde(default)]
     pub description: Option<String>,
@@ -70,7 +70,7 @@ pub struct Playlist {
     pub thumb_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Album {
     pub id: String,
     pub name: String,
@@ -185,15 +185,10 @@ mod discography_tests {
 
     fn release(group: AlbumGroup) -> Album {
         Album {
-            id: "r".to_string(),
-            name: "Release".to_string(),
-            artists: "Artist".to_string(),
-            image_url: None,
-            thumb_url: None,
             release_year: "2026".to_string(),
-            release_date: None,
             track_count: Some(10),
             group: Some(group),
+            ..crate::fixtures::album("r", "Release")
         }
     }
 
@@ -357,9 +352,6 @@ impl RootlistEntry {
 pub enum BrowseNode {
     TopTracks,
     RecentlyPlayed,
-    FollowedArtists,
-    TopArtists,
-    WhatsNew,
 }
 
 /// The `time_range` window for the `/me/top/*` endpoints.
@@ -383,7 +375,7 @@ pub struct TrackArtist {
     pub name: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     #[serde(default)]
     pub explicit: bool,
@@ -426,6 +418,29 @@ pub struct TrackListContext {
     pub owner_id: Option<String>,
     pub image_url: Option<String>,
     pub kind: TrackListContextKind,
+}
+
+impl From<&Album> for TrackListContext {
+    fn from(album: &Album) -> Self {
+        Self::album(
+            album.id.clone(),
+            album.name.clone(),
+            album.artists.clone(),
+            album.image_url.clone(),
+        )
+    }
+}
+
+impl From<&Playlist> for TrackListContext {
+    fn from(playlist: &Playlist) -> Self {
+        Self::playlist(
+            playlist.id.clone(),
+            playlist.name.clone(),
+            playlist.owner.clone(),
+            playlist.owner_id.clone(),
+            playlist.image_url.clone(),
+        )
+    }
 }
 
 impl TrackListContext {
@@ -635,16 +650,7 @@ impl From<&Track> for ActionMenuContext {
 
 impl From<&SearchTrack> for ActionMenuContext {
     fn from(track: &SearchTrack) -> Self {
-        Self {
-            track_id: track.id.clone(),
-            source: track.source,
-            track_name: track.name.clone(),
-            local_path: track.local_path.clone(),
-            album_id: track.album_id.clone(),
-            album_name: track.album.clone(),
-            artist_id: track.artist_id.clone(),
-            artist_name: track.artist.clone(),
-        }
+        Self::from(&Track::from(track))
     }
 }
 
@@ -652,19 +658,17 @@ impl From<&SearchTrack> for Track {
     fn from(track: &SearchTrack) -> Self {
         Self {
             explicit: track.explicit,
-            added_by: None,
             id: track.id.clone(),
             source: track.source,
             local_path: track.local_path.clone(),
             name: track.name.clone(),
             artist: track.artist.clone(),
             album: track.album.clone(),
-            added_at: None,
             duration_ms: track.duration_ms,
             image_url: track.image_url.clone(),
             album_id: track.album_id.clone(),
             artist_id: track.artist_id.clone(),
-            artists: Vec::new(),
+            ..Default::default()
         }
     }
 }
@@ -810,8 +814,6 @@ pub struct LocalTrack {
 impl LocalTrack {
     pub fn to_track(&self) -> Track {
         Track {
-            explicit: false,
-            added_by: None,
             id: self.id.clone(),
             source: TrackSource::Local,
             local_path: Some(self.path.clone()),
@@ -821,9 +823,7 @@ impl LocalTrack {
             added_at: Some(self.modified_unix_secs.to_string()),
             duration_ms: self.duration_ms,
             image_url: self.artwork_url(),
-            album_id: None,
-            artist_id: None,
-            artists: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -861,17 +861,12 @@ impl LocalPlaylists {
                     LocalPlaylistEntry::SpotifyTrack { image_url, .. } => image_url.clone(),
                 });
                 Playlist {
-                    description: None,
-                    public: None,
-                    collaborative: false,
-                    track_count: None,
-                    snapshot_id: None,
                     id: playlist.id.clone(),
                     name: playlist.name.clone(),
                     owner: "Local".to_string(),
                     owner_id: "local".to_string(),
-                    image_url: None,
                     thumb_url,
+                    ..Default::default()
                 }
             })
             .collect()
@@ -899,20 +894,15 @@ impl LocalPlaylists {
                     artist_id,
                     ..
                 } => Some(Track {
-                    explicit: false,
-                    added_by: None,
                     id: track_id.clone(),
                     source: TrackSource::Spotify,
-                    local_path: None,
                     name: title.clone(),
                     artist: artist.clone(),
-                    album: String::new(),
-                    added_at: None,
                     duration_ms: *duration_ms,
                     image_url: image_url.clone(),
                     album_id: album_id.clone(),
                     artist_id: artist_id.clone(),
-                    artists: Vec::new(),
+                    ..Default::default()
                 }),
             })
             .collect()
@@ -997,7 +987,7 @@ fn normalize_local_path(path: &Path) -> String {
     }
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
     const OFFSET_BASIS: u64 = 0xcbf29ce484222325;
     const PRIME: u64 = 0x100000001b3;
     let mut hash = OFFSET_BASIS;
@@ -1104,20 +1094,8 @@ mod tests {
     fn local_track_playback_target_keeps_file_path_separate_from_id() {
         let path = PathBuf::from("/music/track.mp3");
         let track = Track {
-            explicit: false,
-            added_by: None,
-            id: stable_local_track_id(&path),
-            source: TrackSource::Local,
-            local_path: Some(path.clone()),
             name: "Track".to_string(),
-            artist: "Artist".to_string(),
-            album: String::new(),
-            added_at: None,
-            duration_ms: 1000,
-            image_url: None,
-            album_id: None,
-            artist_id: None,
-            artists: Vec::new(),
+            ..crate::fixtures::local_track(&stable_local_track_id(&path), "/music/track.mp3")
         };
         let context = TrackListContext::local_library();
 

@@ -29,13 +29,7 @@ pub fn open_library_entry(state: &mut AppState, index: usize) -> Option<AppEvent
                 state.show_local_playlist(&playlist.id, playlist.name.clone());
                 None
             } else {
-                Some(TrackListContext::playlist(
-                    playlist.id.clone(),
-                    playlist.name.clone(),
-                    playlist.owner.clone(),
-                    playlist.owner_id.clone(),
-                    playlist.image_url.clone(),
-                ))
+                Some(TrackListContext::from(&playlist))
             }
         }
         LibraryNode::Folder(f) => {
@@ -66,8 +60,7 @@ pub fn open_library_entry(state: &mut AppState, index: usize) -> Option<AppEvent
     };
 
     let context = context?;
-    state.begin_tracklist_load(context.clone());
-    Some(AppEvent::LoadContextTracks(context))
+    load_context(state, context)
 }
 
 /// Starts playing library row `index` in place — a Spotify playlist plays as a context from
@@ -147,16 +140,9 @@ fn play_local_collection(tracks: Vec<Track>) -> Option<AppEvent> {
 
 /// Activates row `index` of the saved-albums list.
 pub fn open_album(state: &mut AppState, index: usize) -> Option<AppEvent> {
-    let album = state.data.saved_albums.get(index)?;
+    let context = TrackListContext::from(state.data.saved_albums.get(index)?);
     state.ui.selected_playlist_index = index;
-    let context = TrackListContext::album(
-        album.id.clone(),
-        album.name.clone(),
-        album.artists.clone(),
-        album.image_url.clone(),
-    );
-    state.begin_tracklist_load(context.clone());
-    Some(AppEvent::LoadContextTracks(context))
+    load_context(state, context)
 }
 
 /// Plays track `index` of the current track list, selecting it first.
@@ -246,12 +232,7 @@ pub fn cycle_queue_tab(state: &mut AppState) {
 pub fn clear_play_history(state: &mut AppState) {
     crate::history::clear(state);
     state.ui.selected_queue_index = 0;
-    state.ui.status_message = Some(crate::i18n::t(
-        "messages.history_cleared",
-        &state.ui.library_config.language,
-    ));
-    state.ui.status_message_expiry =
-        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+    state.set_status(state.t("messages.history_cleared"), 3);
 }
 
 /// Optimistically records the context a play `target` starts, so a queue jump issued before the
@@ -274,16 +255,6 @@ fn note_playing_context(state: &mut AppState, target: &PlaybackTarget) {
         | PlaybackTarget::LocalTrack { .. }
         | PlaybackTarget::LocalContext { .. } => None,
     };
-}
-
-/// The track a row index addresses in the active view: the loaded tracklist, or the live queue
-/// when that's what's on screen. Row menus resolve their subject through this so they don't have
-/// to know which list they were opened over.
-pub fn row_track(state: &AppState, index: usize) -> Option<&Track> {
-    match state.ui.active_view {
-        ActiveView::Queue => state.queue_view_track(index),
-        _ => state.data.tracks.get(index),
-    }
 }
 
 /// The play event for `track` inside `context`, with no selection side effects.
@@ -485,16 +456,13 @@ pub fn clear_queue(state: &mut AppState) -> Option<AppEvent> {
     if state.data.manual_queue.is_empty() {
         return None;
     }
-    let lang = state.ui.library_config.language.clone();
     let cleared = state.playback.device_name == crate::worker::audio::DEVICE_NAME;
     let key = if cleared {
         "messages.queue_cleared"
     } else {
         "messages.clear_queue_needs_device"
     };
-    state.ui.status_message = Some(crate::i18n::t(key, &lang));
-    state.ui.status_message_expiry =
-        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+    state.set_status(state.t(key), 3);
     if !cleared {
         return None;
     }
@@ -533,9 +501,7 @@ pub fn global_search(state: &mut AppState, query: &str) -> Option<AppEvent> {
     state.ui.search_context_query = query.clone();
     crate::search::remember_search(&mut state.ui.library_config.recent_searches, &query);
     state.save_library_config();
-    state.ui.status_message = Some(format!("Searching for '{query}'..."));
-    state.ui.status_message_expiry =
-        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+    state.set_status(format!("Searching for '{query}'..."), 3);
     Some(AppEvent::GlobalSearch(query))
 }
 
@@ -583,28 +549,8 @@ pub fn activate_search_row(
         SearchTab::Albums => {
             let album = state.data.search_results.albums.get(index)?.clone();
             if album.id.starts_with("local-album:") {
-                let album_name = album.name.clone();
-                let tracks: Vec<_> = state
-                    .data
-                    .local_library
-                    .to_tracks()
-                    .into_iter()
-                    .filter(|track| {
-                        state
-                            .data
-                            .local_library
-                            .tracks
-                            .iter()
-                            .find(|local| local.id == track.id)
-                            .is_some_and(|local| local.album == album_name)
-                    })
-                    .collect();
-                if !tracks.is_empty() {
-                    state.show_generated_tracks(
-                        tracks,
-                        TrackListContext::generated(album.id.clone(), album.name.clone()),
-                    );
-                }
+                let context = TrackListContext::generated(album.id, album.name.clone());
+                show_local_group(state, context, |local| local.album == album.name);
                 return None;
             }
             let context = TrackListContext::album(
@@ -613,26 +559,13 @@ pub fn activate_search_row(
                 album.artist.clone(),
                 album.image_url.clone(),
             );
-            state.begin_tracklist_load(context.clone());
-            Some(AppEvent::LoadContextTracks(context))
+            load_context(state, context)
         }
         SearchTab::Artists => {
             let artist = state.data.search_results.artists.get(index)?.clone();
             if artist.id.starts_with("local-artist:") {
-                let artist_name = artist.name.clone();
-                let tracks: Vec<_> = state
-                    .data
-                    .local_library
-                    .to_tracks()
-                    .into_iter()
-                    .filter(|track| track.artist == artist_name)
-                    .collect();
-                if !tracks.is_empty() {
-                    state.show_generated_tracks(
-                        tracks,
-                        TrackListContext::generated(artist.id.clone(), artist.name.clone()),
-                    );
-                }
+                let context = TrackListContext::generated(artist.id, artist.name.clone());
+                show_local_group(state, context, |local| local.artist == artist.name);
                 return None;
             }
             open_artist(state, artist)
@@ -640,16 +573,8 @@ pub fn activate_search_row(
         SearchTab::Playlists => {
             // Foreign playlists load like library ones — the worker fetches any id
             // (same path the `:open <uri>` command uses).
-            let playlist = state.data.search_results.playlists.get(index)?.clone();
-            let context = TrackListContext::playlist(
-                playlist.id,
-                playlist.name,
-                playlist.owner,
-                playlist.owner_id,
-                playlist.image_url,
-            );
-            state.begin_tracklist_load(context.clone());
-            Some(AppEvent::LoadContextTracks(context))
+            let context = TrackListContext::from(state.data.search_results.playlists.get(index)?);
+            load_context(state, context)
         }
     }
 }
@@ -677,9 +602,7 @@ pub fn play_search_row(state: &mut AppState, row: crate::search::SearchRow) -> O
             title: item.title,
             subtitle: item.credit,
             image_url: item.image_url,
-            owner_id: None,
-            track: None,
-            release_year: None,
+            ..Default::default()
         },
     )
 }
@@ -693,22 +616,7 @@ fn search_track_play_event(state: &AppState, track: &SearchTrack) -> Option<AppE
             .tracks
             .iter()
             .filter(|result| result.source == TrackSource::Local)
-            .map(|t| Track {
-                explicit: t.explicit,
-                added_by: None,
-                id: t.id.clone(),
-                source: t.source,
-                local_path: t.local_path.clone(),
-                name: t.name.clone(),
-                artist: t.artist.clone(),
-                album: t.album.clone(),
-                added_at: None,
-                duration_ms: t.duration_ms,
-                image_url: t.image_url.clone(),
-                album_id: t.album_id.clone(),
-                artist_id: t.artist_id.clone(),
-                artists: Vec::new(),
-            })
+            .map(Track::from)
             .collect();
         let selected_index = tracks
             .iter()
@@ -723,16 +631,7 @@ fn search_track_play_event(state: &AppState, track: &SearchTrack) -> Option<AppE
             track_id: track.id.clone(),
         }
     };
-
-    Some(AppEvent::PlayTrack {
-        target,
-        track_id: track.id.clone(),
-        title: track.name.clone(),
-        artist: track.artist.clone(),
-        duration_ms: track.duration_ms,
-        image_url: track.image_url.clone(),
-        album_id: track.album_id.clone(),
-    })
+    play_event_with_target(&Track::from(track), target)
 }
 
 // Artist pages.
@@ -767,15 +666,8 @@ pub fn open_whats_new(state: &mut AppState) -> Option<AppEvent> {
 /// Opens album `index` of the What's New feed as a track list.
 pub fn open_whats_new_album(state: &mut AppState, index: usize) -> Option<AppEvent> {
     state.ui.selected_whats_new_index = index;
-    let album = state.data.whats_new.get(index)?;
-    let context = TrackListContext::album(
-        album.id.clone(),
-        album.name.clone(),
-        album.artists.clone(),
-        album.image_url.clone(),
-    );
-    state.begin_tracklist_load(context.clone());
-    Some(AppEvent::LoadContextTracks(context))
+    let context = TrackListContext::from(state.data.whats_new.get(index)?);
+    load_context(state, context)
 }
 
 /// Enters the artist page for followed artist `index` (sidebar Artists tab).
@@ -793,34 +685,53 @@ pub fn open_artist_at(state: &mut AppState, index: usize) -> Option<AppEvent> {
     open_artist(state, artist)
 }
 
-fn open_artist(state: &mut AppState, artist: Artist) -> Option<AppEvent> {
-    let artist_id = artist.id.clone();
-    let artist_name = artist.name.clone();
-    let artist_image_url = artist.image_url.clone();
+pub(crate) fn open_artist(state: &mut AppState, artist: Artist) -> Option<AppEvent> {
     state.begin_artist_page_load(
-        artist_id.clone(),
-        artist_name.clone(),
-        artist_image_url.clone(),
+        artist.id.clone(),
+        artist.name.clone(),
+        artist.image_url.clone(),
     );
     Some(AppEvent::LoadArtistPage {
-        artist_id,
-        artist_name: Some(artist_name),
-        artist_image_url,
+        artist_id: artist.id,
+        artist_name: Some(artist.name),
+        artist_image_url: artist.image_url,
     })
+}
+
+pub(crate) fn load_context(state: &mut AppState, context: TrackListContext) -> Option<AppEvent> {
+    state.begin_tracklist_load(context.clone());
+    Some(AppEvent::LoadContextTracks(context))
+}
+
+/// Shows the local files `keep` selects as a generated list; nothing when none match.
+pub(crate) fn show_local_group(
+    state: &mut AppState,
+    context: TrackListContext,
+    keep: impl Fn(&crate::models::LocalTrack) -> bool,
+) {
+    let tracks: Vec<Track> = state
+        .data
+        .local_library
+        .tracks
+        .iter()
+        .filter(|local| keep(local))
+        .map(crate::models::LocalTrack::to_track)
+        .collect();
+    if !tracks.is_empty() {
+        state.show_generated_tracks(tracks, context);
+    }
 }
 
 /// Opens an artist-page album without changing the combined Popular/albums cursor.
 fn open_album_from_artist_page(state: &mut AppState, album_index: usize) -> Option<AppEvent> {
-    let data = state.data.artist_page_data.clone()?;
-    let album = data.albums.get(album_index)?;
-    let context = TrackListContext::album(
-        album.id.clone(),
-        album.name.clone(),
-        album.artists.clone(),
-        album.image_url.clone(),
-    );
-    state.begin_tracklist_load(context.clone());
-    Some(AppEvent::LoadContextTracks(context))
+    let album = state
+        .data
+        .artist_page_data
+        .as_ref()?
+        .albums
+        .get(album_index)?;
+    let context = TrackListContext::from(album);
+    load_context(state, context)
 }
 
 /// Activates row `index` of the artist page in the desktop's combined index space:
@@ -1009,7 +920,6 @@ pub fn set_system_scheme(state: &mut AppState, scheme: Scheme) -> bool {
 
 // Browse nodes: generated lists that fetch on first use.
 
-/// Opens the user's top tracks; fetches them first when none are cached yet.
 /// Opens the top tracks list. A list restored from disk shows at once and refreshes in
 /// place; an empty one is fetched first.
 pub fn open_top_tracks(state: &mut AppState) -> Option<AppEvent> {
@@ -1110,8 +1020,7 @@ pub fn jump_to_current_context(state: &mut AppState) -> Option<AppEvent> {
             state.playback.playing_track_artist.clone(),
             None,
         );
-        state.begin_tracklist_load(context.clone());
-        return Some(AppEvent::LoadContextTracks(context));
+        return load_context(state, context);
     }
     state.ui.status_message = Some("The current playback context is unavailable".to_string());
     None
@@ -1198,10 +1107,7 @@ pub fn refresh_view(state: &mut AppState) -> Option<AppEvent> {
         && let Some(data) = state.data.artist_page_data.as_mut()
     {
         if state.data.artist_albums_loading {
-            state.ui.status_message =
-                Some("Artist albums refresh already in progress.".to_string());
-            state.ui.status_message_expiry =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+            state.set_status("Artist albums refresh already in progress.", 3);
             return None;
         }
         data.chips.clear();
@@ -1291,10 +1197,7 @@ pub fn open_home_item(state: &mut AppState, item: crate::home::HomeItem) -> Opti
         HomeItemKind::Playlist => TrackListContext::playlist(
             item.id.clone(),
             if item.id == "LIKED_SONGS" {
-                crate::i18n::t(
-                    "desktop.home_liked_songs",
-                    &state.ui.library_config.language,
-                )
+                state.t("desktop.home_liked_songs")
             } else {
                 item.title
             },
@@ -1306,21 +1209,16 @@ pub fn open_home_item(state: &mut AppState, item: crate::home::HomeItem) -> Opti
             TrackListContext::album(item.id, item.title, item.subtitle, item.image_url)
         }
         HomeItemKind::Artist => {
-            state.begin_artist_page_load(
-                item.id.clone(),
-                item.title.clone(),
-                item.image_url.clone(),
-            );
-            return Some(AppEvent::LoadArtistPage {
-                artist_id: item.id,
-                artist_name: Some(item.title),
-                artist_image_url: item.image_url,
-            });
+            let artist = Artist {
+                id: item.id,
+                name: item.title,
+                image_url: item.image_url,
+            };
+            return open_artist(state, artist);
         }
         HomeItemKind::Track => return play_home_item(state, item),
     };
-    state.begin_tracklist_load(context.clone());
-    Some(AppEvent::LoadContextTracks(context))
+    load_context(state, context)
 }
 
 pub fn play_home_item(state: &mut AppState, item: crate::home::HomeItem) -> Option<AppEvent> {
@@ -1586,9 +1484,6 @@ pub fn remove_playlist_from_folders(state: &mut AppState, id: &str) -> bool {
     removed
 }
 
-// Destructive-action prompts. The desktop sets one of the `*_prompt` fields, shows its confirm
-// UI, and resolves it through these from modal buttons or keyboard shortcuts.
-
 // Visual mode: a contiguous range anchored where `v` was pressed, extended by moving the
 // selection. `AppState::get_visual_selection_range` resolves the anchor and the live selection
 // into an inclusive range; everything below operates on that range.
@@ -1703,6 +1598,11 @@ fn view_track(state: &AppState, index: usize) -> Option<Track> {
     }
 }
 
+/// The track under the cursor in whichever track list is showing.
+pub(crate) fn focused_track(state: &AppState) -> Option<Track> {
+    view_track(state, focused_track_row(state)?)
+}
+
 pub fn selected_tracks(state: &AppState) -> Vec<Track> {
     selected_rows(state)
         .into_iter()
@@ -1712,35 +1612,10 @@ pub fn selected_tracks(state: &AppState) -> Vec<Track> {
 
 /// The tracks the current visual range, or the picked rows, cover in the views that list tracks.
 pub fn visual_tracks(state: &AppState) -> Vec<Track> {
-    if !state.ui.picked_rows.is_empty() {
-        return selected_tracks(state);
-    }
-    let Some((start, end)) = state.get_visual_selection_range() else {
+    if !has_multi_selection(state) {
         return Vec::new();
-    };
-    // `end` comes from a live selection index, so clamp rather than slice blindly.
-    let slice = |len: usize| -> Option<(usize, usize)> {
-        (start < len).then(|| (start, end.min(len.saturating_sub(1))))
-    };
-    match state.ui.active_view {
-        ActiveView::TrackList => slice(state.data.tracks.len())
-            .map(|(s, e)| state.data.tracks[s..=e].to_vec())
-            .unwrap_or_default(),
-        ActiveView::Queue => slice(state.queue_view_len())
-            .map(|(s, e)| state.queue_view_tracks(s, e))
-            .unwrap_or_default(),
-        ActiveView::SearchResults if state.ui.active_search_tab == SearchTab::Tracks => {
-            slice(state.data.search_results.tracks.len())
-                .map(|(s, e)| {
-                    state.data.search_results.tracks[s..=e]
-                        .iter()
-                        .map(Track::from)
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
-        _ => Vec::new(),
     }
+    selected_tracks(state)
 }
 
 /// The library playlists the visual range covers that the user may actually delete. Synthetic
@@ -1778,9 +1653,7 @@ pub fn queue_visual_selection(state: &mut AppState) -> Option<AppEvent> {
     if ids.is_empty() {
         return None;
     }
-    state.ui.status_message = Some(format!("Added {} tracks to queue", ids.len()));
-    state.ui.status_message_expiry =
-        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+    state.set_status(format!("Added {} tracks to queue", ids.len()), 3);
     Some(AppEvent::AddToQueue(ids))
 }
 
@@ -1803,7 +1676,6 @@ pub fn add_visual_selection_to_playlist(state: &mut AppState) {
     state.ui.visual_selection_start = None;
 }
 
-/// `d` twice in visual mode — stage the delete prompt covering the whole range.
 /// Likes `track_id`, or — when it is already liked — stages the remove-confirmation prompt
 /// the frontends render. The like is applied optimistically (set + persisted cache) and the
 /// returned event syncs Spotify; un-liking goes through the prompt's confirm flow instead.
@@ -1816,40 +1688,15 @@ pub fn toggle_like_track(state: &mut AppState, track_id: String) -> Option<AppEv
     crate::config::AppConfig::update_cache_now(|cache| {
         cache.liked_tracks = state.data.liked_tracks.clone()
     });
-    state.ui.status_message = Some(crate::i18n::t(
-        "messages.added_to_liked",
-        &state.ui.library_config.language,
-    ));
-    state.ui.status_message_expiry =
-        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+    state.set_status(state.t("messages.added_to_liked"), 3);
     Some(AppEvent::ToggleTrackLike(track_id, true))
 }
 
 /// `l`: like/unlike whatever row is focused — the track list, the queue, or the search
 /// results' Tracks tab. Other views have no track to like.
 pub fn toggle_like_selected(state: &mut AppState) -> Option<AppEvent> {
-    let track_id = match state.ui.active_view {
-        ActiveView::TrackList => state
-            .data
-            .tracks
-            .get(state.ui.selected_track_index)
-            .map(|track| track.id.clone()),
-        ActiveView::Queue => state
-            .queue_view_track(state.ui.selected_queue_index)
-            .map(|track| track.id.clone()),
-        ActiveView::SearchResults
-            if state.ui.active_search_tab == crate::app::SearchTab::Tracks =>
-        {
-            state
-                .data
-                .search_results
-                .tracks
-                .get(state.ui.selected_search_index)
-                .map(|track| track.id.clone())
-        }
-        _ => None,
-    }?;
-    toggle_like_track(state, track_id)
+    let track = focused_track(state)?;
+    toggle_like_track(state, track.id)
 }
 
 /// Moves track `from` to position `to` of the current track list, when it is a playlist the
@@ -1866,12 +1713,7 @@ pub fn move_track_in_playlist(state: &mut AppState, from: usize, to: usize) -> O
         return None;
     }
     if state.ui.track_sort != crate::app::TrackSort::Original || !state.ui.track_sort_ascending {
-        state.ui.status_message = Some(crate::i18n::t(
-            "messages.reorder_requires_original",
-            &state.ui.library_config.language,
-        ));
-        state.ui.status_message_expiry =
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+        state.set_status(state.t("messages.reorder_requires_original"), 3);
         return None;
     }
     let len = state.data.tracks.len();
@@ -1893,8 +1735,8 @@ pub fn move_track_in_playlist(state: &mut AppState, from: usize, to: usize) -> O
     })
 }
 
+/// `d` twice in visual mode — stage the delete prompt covering the whole range.
 pub fn delete_visual_selection(state: &mut AppState) {
-    let armed = state.ui.pending_d_press;
     match state.ui.active_view {
         ActiveView::TrackList => {
             let Some(context) = state.data.active_tracklist_context.clone() else {
@@ -1910,12 +1752,9 @@ pub fn delete_visual_selection(state: &mut AppState) {
             if ids.is_empty() {
                 return;
             }
-            if armed {
-                state.ui.track_delete_prompt = Some((context.id, ids));
-                state.ui.pending_d_press = false;
-            } else {
-                state.ui.pending_d_press = true;
-            }
+            arm_or_stage(state, |state| {
+                state.ui.track_delete_prompt = Some((context.id, ids))
+            });
         }
         ActiveView::Library if state.ui.active_library_tab == crate::app::LibraryTab::Albums => {
             let Some((start, end)) = state.get_visual_selection_range() else {
@@ -1929,24 +1768,14 @@ pub fn delete_visual_selection(state: &mut AppState) {
                 .iter()
                 .map(|album| album.id.clone())
                 .collect();
-            if armed {
-                state.ui.album_mass_delete_prompt = Some(ids);
-                state.ui.pending_d_press = false;
-            } else {
-                state.ui.pending_d_press = true;
-            }
+            arm_or_stage(state, |state| state.ui.album_mass_delete_prompt = Some(ids));
         }
         ActiveView::Library => {
             let ids = visual_deletable_playlists(state);
             if ids.is_empty() {
                 return;
             }
-            if armed {
-                state.ui.playlist_delete_prompt = Some(ids);
-                state.ui.pending_d_press = false;
-            } else {
-                state.ui.pending_d_press = true;
-            }
+            arm_or_stage(state, |state| state.ui.playlist_delete_prompt = Some(ids));
         }
         _ => {}
     }
@@ -1959,17 +1788,6 @@ pub fn delete_visual_selection(state: &mut AppState) {
 /// leave the flag untouched, so a stray `d` never arms a delete that a later `d` on a
 /// different row would fire.
 pub fn mark_selected_for_delete(state: &mut AppState) {
-    // Second press of the pair; `armed` is consumed by whichever branch stages a prompt.
-    let armed = state.ui.pending_d_press;
-    let stage = |state: &mut AppState, set: &mut dyn FnMut(&mut AppState)| {
-        if armed {
-            set(state);
-            state.ui.pending_d_press = false;
-        } else {
-            state.ui.pending_d_press = true;
-        }
-    };
-
     match state.ui.active_view {
         ActiveView::TrackList => {
             let Some(track) = state.data.tracks.get(state.ui.selected_track_index) else {
@@ -1982,8 +1800,8 @@ pub fn mark_selected_for_delete(state: &mut AppState) {
                 return;
             }
             let track_id = track.id.clone();
-            stage(state, &mut |state| {
-                state.ui.track_delete_prompt = Some((context.id.clone(), vec![track_id.clone()]));
+            arm_or_stage(state, |state| {
+                state.ui.track_delete_prompt = Some((context.id, vec![track_id]))
             });
         }
         ActiveView::Library => {
@@ -1996,8 +1814,8 @@ pub fn mark_selected_for_delete(state: &mut AppState) {
                     return;
                 };
                 let album_id = album.id.clone();
-                stage(state, &mut |state| {
-                    state.ui.album_mass_delete_prompt = Some(vec![album_id.clone()]);
+                arm_or_stage(state, |state| {
+                    state.ui.album_mass_delete_prompt = Some(vec![album_id])
                 });
                 return;
             }
@@ -2023,21 +1841,32 @@ pub fn mark_selected_for_delete(state: &mut AppState) {
                         return;
                     }
                     let playlist_id = playlist.id.clone();
-                    stage(state, &mut |state| {
-                        state.ui.playlist_delete_prompt = Some(vec![playlist_id.clone()]);
+                    arm_or_stage(state, |state| {
+                        state.ui.playlist_delete_prompt = Some(vec![playlist_id])
                     });
                 }
                 LibraryNode::Folder(folder) => {
                     let name = folder.name.clone();
-                    stage(state, &mut |state| {
-                        state.ui.folder_delete_prompt = Some(name.clone());
-                    });
+                    arm_or_stage(state, |state| state.ui.folder_delete_prompt = Some(name));
                 }
                 // Spotify's folders are not echo's to delete.
                 LibraryNode::SpotifyFolder { .. } => {}
             }
         }
         _ => {}
+    }
+}
+
+// Destructive-action prompts. The desktop sets one of the `*_prompt` fields, shows its confirm
+// UI, and resolves it through these from modal buttons or keyboard shortcuts.
+
+/// The first `d` of a pair arms the delete; the second stages the prompt `stage` sets.
+fn arm_or_stage(state: &mut AppState, stage: impl FnOnce(&mut AppState)) {
+    if state.ui.pending_d_press {
+        stage(state);
+        state.ui.pending_d_press = false;
+    } else {
+        state.ui.pending_d_press = true;
     }
 }
 
@@ -2241,9 +2070,7 @@ mod tests {
             title: "Album".into(),
             subtitle: "Artist".into(),
             image_url: Some("cover".into()),
-            owner_id: None,
-            track: None,
-            release_year: None,
+            ..Default::default()
         };
         assert!(matches!(
             open_home_item(&mut state, item.clone()),
@@ -2262,7 +2089,6 @@ mod tests {
 
     #[test]
     fn home_items_use_music_specific_open_and_play_routes() {
-        crate::i18n::init();
         let mut state = AppState::new();
         let song = crate::home::HomeItem::from(&track("track"));
         assert!(matches!(
@@ -2384,24 +2210,9 @@ mod tests {
     }
 
     use super::*;
+    use crate::fixtures::{album, artist, local_track, playlist, track, track_by};
     use crate::models::TrackListContextKind;
     use std::path::PathBuf;
-
-    fn library_playlist(id: &str) -> crate::models::Playlist {
-        crate::models::Playlist {
-            description: None,
-            public: None,
-            collaborative: false,
-            track_count: None,
-            snapshot_id: None,
-            id: id.to_string(),
-            name: id.to_string(),
-            owner: String::new(),
-            owner_id: "owner".to_string(),
-            image_url: None,
-            thumb_url: None,
-        }
-    }
 
     fn loose_view_ids(state: &AppState) -> Vec<String> {
         state
@@ -2439,25 +2250,6 @@ mod tests {
                 )
             })
             .expect("row exists");
-    }
-
-    fn track(id: &str) -> Track {
-        Track {
-            explicit: false,
-            added_by: None,
-            id: id.to_string(),
-            source: TrackSource::Spotify,
-            local_path: None,
-            name: id.to_string(),
-            artist: String::new(),
-            album: String::new(),
-            added_at: None,
-            duration_ms: 1000,
-            image_url: None,
-            album_id: None,
-            artist_id: None,
-            artists: Vec::new(),
-        }
     }
 
     #[test]
@@ -2601,17 +2393,7 @@ mod tests {
         if let Some(data) = state.data.artist_page_data.as_mut() {
             data.top_tracks = top_ids.iter().map(|id| track(id)).collect();
             data.albums = (0..album_count)
-                .map(|i| crate::models::Album {
-                    id: format!("album-{i}"),
-                    name: format!("Album {i}"),
-                    artists: "Artist".to_string(),
-                    image_url: None,
-                    thumb_url: None,
-                    release_year: "2024".to_string(),
-                    release_date: None,
-                    track_count: None,
-                    group: None,
-                })
+                .map(|i| album(&format!("album-{i}"), &format!("Album {i}")))
                 .collect();
         }
         state
@@ -2664,17 +2446,10 @@ mod tests {
             .search_results
             .playlists
             .push(crate::models::Playlist {
-                description: None,
-                public: None,
-                collaborative: false,
-                track_count: None,
-                snapshot_id: None,
-                id: "pl".to_string(),
                 name: "Mix".to_string(),
                 owner: "Owner".to_string(),
-                owner_id: "owner-id".to_string(),
                 image_url: Some("cover".to_string()),
-                thumb_url: None,
+                ..playlist("pl", "owner-id")
             });
 
         let event = activate_search_result(&mut state, 0);
@@ -2704,27 +2479,18 @@ mod tests {
             crate::app::ArtistListSource::Top
         );
 
-        state.data.top_artists.push(crate::models::Artist {
-            id: "a".to_string(),
-            name: "A".to_string(),
-            image_url: None,
-        });
+        state.data.top_artists.push(artist("a", "A"));
         assert!(open_top_artists(&mut state).is_none());
     }
 
     #[test]
     fn open_artist_at_reads_the_active_list_source() {
         let mut state = AppState::new();
-        state.data.followed_artists.push(crate::models::Artist {
-            id: "followed".to_string(),
-            name: "Followed".to_string(),
-            image_url: None,
-        });
-        state.data.top_artists.push(crate::models::Artist {
-            id: "top".to_string(),
-            name: "Top".to_string(),
-            image_url: None,
-        });
+        state
+            .data
+            .followed_artists
+            .push(artist("followed", "Followed"));
+        state.data.top_artists.push(artist("top", "Top"));
 
         state.ui.artist_list_source = crate::app::ArtistListSource::Top;
         let event = open_artist_at(&mut state, 0);
@@ -2771,24 +2537,20 @@ mod tests {
 
     #[test]
     fn a_visual_range_covers_every_row_between_anchor_and_cursor() {
-        let mut state = tracklist_with(&["a", "b", "c", "d"]);
-        state.ui.selected_track_index = 1;
-        enter_visual(&mut state);
-        state.ui.selected_track_index = 3;
+        // The last case is a longer list replaced by a shorter one while the range was open.
+        for (rows, anchor, cursor, expected) in [
+            (&["a", "b", "c", "d"][..], 1, 3, &["b", "c", "d"][..]),
+            (&["a", "b", "c", "d"], 2, 0, &["a", "b", "c"]),
+            (&["a", "b"], 0, 9, &["a", "b"]),
+        ] {
+            let mut state = tracklist_with(rows);
+            state.ui.selected_track_index = anchor;
+            enter_visual(&mut state);
+            state.ui.selected_track_index = cursor;
 
-        let ids: Vec<String> = visual_tracks(&state).into_iter().map(|t| t.id).collect();
-        assert_eq!(ids, ["b", "c", "d"]);
-    }
-
-    #[test]
-    fn a_visual_range_works_when_dragged_upwards() {
-        let mut state = tracklist_with(&["a", "b", "c", "d"]);
-        state.ui.selected_track_index = 2;
-        enter_visual(&mut state);
-        state.ui.selected_track_index = 0;
-
-        let ids: Vec<String> = visual_tracks(&state).into_iter().map(|t| t.id).collect();
-        assert_eq!(ids, ["a", "b", "c"]);
+            let ids: Vec<String> = visual_tracks(&state).into_iter().map(|t| t.id).collect();
+            assert_eq!(ids, expected, "{anchor}..{cursor}");
+        }
     }
 
     #[test]
@@ -2833,19 +2595,8 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_cursor_index_does_not_panic_the_range() {
-        let mut state = tracklist_with(&["a", "b"]);
-        enter_visual(&mut state);
-        // Longer list replaced by a shorter one while the range was open.
-        state.ui.selected_track_index = 9;
-
-        let ids: Vec<String> = visual_tracks(&state).into_iter().map(|t| t.id).collect();
-        assert_eq!(ids, ["a", "b"]);
-    }
-
-    #[test]
     fn a_single_d_arms_and_the_second_stages_the_delete_prompt() {
-        let mut state = library_with(vec![library_playlist("mine")]);
+        let mut state = library_with(vec![playlist("mine", "owner")]);
         select_row(&mut state, "mine");
 
         mark_selected_for_delete(&mut state);
@@ -2862,7 +2613,7 @@ mod tests {
 
     #[test]
     fn delete_never_arms_on_rows_that_cannot_be_deleted() {
-        let mut state = library_with(vec![library_playlist("mine")]);
+        let mut state = library_with(vec![playlist("mine", "owner")]);
 
         // Liked Songs is a synthetic row with nothing behind it to delete.
         select_row(&mut state, "LIKED_SONGS");
@@ -2871,7 +2622,7 @@ mod tests {
         assert!(state.ui.playlist_delete_prompt.is_none());
 
         // A playlist owned by someone else can only be unfollowed, which this does not model.
-        let mut other = library_playlist("theirs");
+        let mut other = playlist("theirs", "owner");
         other.owner_id = "someone-else".to_string();
         let mut state = library_with(vec![other]);
         select_row(&mut state, "theirs");
@@ -2883,27 +2634,12 @@ mod tests {
 
     #[test]
     fn dragging_a_loose_playlist_reorders_and_persists_a_custom_order() {
-        let mut state = AppState::new();
-        // In unit tests AppState::new() loads from the redirected (temp) config root, but an
-        // explicit default keeps the view predictable regardless of what other tests saved.
-        state.ui.library_config = crate::config::LibraryConfig::default();
-        state.data.playlists = vec![
-            library_playlist("a"),
-            library_playlist("b"),
-            library_playlist("c"),
-        ];
-        state.compute_library_view();
-        let row_of_a = state
-            .data
-            .library_view
-            .iter()
-            .position(|node| {
-                matches!(
-                    node,
-                    LibraryNode::Playlist { playlist, .. } if playlist.id == "a"
-                )
-            })
-            .expect("row for a");
+        let mut state = library_with(vec![
+            playlist("a", "owner"),
+            playlist("b", "owner"),
+            playlist("c", "owner"),
+        ]);
+        let row_of_a = row(&state, "a");
         // Drop "c" onto "a" to move it before "a".
         assert!(move_library_playlist(&mut state, "c", row_of_a));
 
@@ -2913,21 +2649,14 @@ mod tests {
 
     #[test]
     fn dropping_onto_a_folder_header_moves_the_playlist_inside() {
-        let mut state = AppState::new();
-        state.ui.library_config = crate::config::LibraryConfig::default();
-        state.data.playlists = vec![library_playlist("a"), library_playlist("b")];
+        let mut state = library_with(vec![playlist("a", "owner"), playlist("b", "owner")]);
         state.ui.library_config.folders.push(crate::config::Folder {
             name: "Mix".to_string(),
             is_open: true,
             playlists: vec![],
         });
         state.compute_library_view();
-        let folder_row = state
-            .data
-            .library_view
-            .iter()
-            .position(|node| matches!(node, LibraryNode::Folder(_)))
-            .expect("folder row");
+        let folder_row = row(&state, "[Mix]");
 
         assert!(move_library_playlist(&mut state, "a", folder_row));
 
@@ -2940,9 +2669,7 @@ mod tests {
 
     #[test]
     fn a_local_playlist_can_be_dragged_into_a_folder() {
-        let mut state = AppState::new();
-        state.ui.library_config = crate::config::LibraryConfig::default();
-        state.data.playlists = vec![library_playlist("a")];
+        let mut state = library_with(vec![playlist("a", "owner")]);
         state.data.local_playlists = crate::models::LocalPlaylists {
             playlists: vec![crate::models::LocalPlaylist {
                 id: "local-playlist:one".to_string(),
@@ -2958,12 +2685,7 @@ mod tests {
             playlists: vec![],
         });
         state.compute_library_view();
-        let folder_row = state
-            .data
-            .library_view
-            .iter()
-            .position(|node| matches!(node, LibraryNode::Folder(_)))
-            .expect("folder row");
+        let folder_row = row(&state, "[Mix]");
 
         assert!(move_library_playlist(
             &mut state,
@@ -2990,9 +2712,9 @@ mod tests {
         state.data.local_playlists = crate::models::LocalPlaylists::default();
         state.data.local_library = crate::models::LocalLibrary::default();
         state.data.playlists = vec![
-            library_playlist("a"),
-            library_playlist("b"),
-            library_playlist("c"),
+            playlist("a", "owner"),
+            playlist("b", "owner"),
+            playlist("c", "owner"),
         ];
         state.data.spotify_rootlist = vec![
             RootlistEntry::FolderStart {
@@ -3188,10 +2910,7 @@ mod tests {
 
     #[test]
     fn fixed_rows_reject_drag_and_drop() {
-        let mut state = AppState::new();
-        state.ui.library_config = crate::config::LibraryConfig::default();
-        state.data.playlists = vec![library_playlist("a")];
-        state.compute_library_view();
+        let mut state = library_with(vec![playlist("a", "owner")]);
 
         assert!(!move_library_playlist(&mut state, "LIKED_SONGS", 1));
         // Dropping onto Liked Songs (row 0) is rejected too.
@@ -3351,7 +3070,6 @@ mod tests {
 
     #[test]
     fn clear_queue_drops_the_manual_head_and_emits_the_event() {
-        crate::i18n::init();
         let mut state = AppState::new();
         state.data.queue = vec![spotify_track("q:a"), spotify_track("ctx:a")];
         state.data.manual_queue = vec!["q:a".to_string()];
@@ -3368,7 +3086,6 @@ mod tests {
 
     #[test]
     fn clear_queue_is_a_no_op_without_manual_tracks_or_on_another_device() {
-        crate::i18n::init();
         let mut state = AppState::new();
         state.data.queue = vec![spotify_track("ctx:a")];
         assert!(clear_queue(&mut state).is_none());
@@ -3384,10 +3101,7 @@ mod tests {
     #[test]
     fn queue_jump_replays_the_live_context_with_the_track_as_offset() {
         let mut state = AppState::new();
-        state.playback.playing_context = Some(PlayingContext {
-            context_id: "playlist-1".to_string(),
-            is_album: false,
-        });
+        state.playback.playing_context = Some(playing("playlist-1", false));
         state.data.queue = vec![spotify_track("queue:a"), spotify_track("queue:b")];
 
         let Some(AppEvent::PlayTrack {
@@ -3465,7 +3179,6 @@ mod tests {
 
     #[test]
     fn move_track_refuses_sorted_views_and_foreign_playlists() {
-        crate::i18n::init();
         let mut state = owned_playlist_state(&["a", "b"]);
         state.ui.track_sort = crate::app::TrackSort::Title;
         assert!(move_track_in_playlist(&mut state, 0, 1).is_none());
@@ -3496,10 +3209,7 @@ mod tests {
         assert!(play_track_at(&mut state, 0).is_some());
         assert_eq!(
             state.playback.playing_context,
-            Some(PlayingContext {
-                context_id: "playlist-1".to_string(),
-                is_album: false,
-            })
+            Some(playing("playlist-1", false))
         );
 
         state.data.active_tracklist_context =
@@ -3526,10 +3236,7 @@ mod tests {
     fn shuffle_and_repeat_toggles_record_the_playing_playlists_pref() {
         let mut state = AppState::new();
         state.ui.library_config = crate::config::LibraryConfig::default();
-        state.playback.playing_context = Some(PlayingContext {
-            context_id: "playlist-1".to_string(),
-            is_album: false,
-        });
+        state.playback.playing_context = Some(playing("playlist-1", false));
 
         toggle_shuffle(&mut state);
         cycle_repeat(&mut state);
@@ -3547,14 +3254,8 @@ mod tests {
     fn toggles_record_nothing_for_albums_liked_songs_or_no_context() {
         for context in [
             None,
-            Some(PlayingContext {
-                context_id: "album-1".to_string(),
-                is_album: true,
-            }),
-            Some(PlayingContext {
-                context_id: "LIKED_SONGS".to_string(),
-                is_album: false,
-            }),
+            Some(playing("album-1", true)),
+            Some(playing("LIKED_SONGS", false)),
         ] {
             let mut state = AppState::new();
             state.ui.library_config = crate::config::LibraryConfig::default();
@@ -3586,19 +3287,9 @@ mod tests {
 
     #[test]
     fn playlist_play_snapshots_current_state_when_no_pref_exists() {
-        let mut state = library_with(vec![library_playlist("playlist-1")]);
+        let mut state = library_with(vec![playlist("playlist-1", "owner")]);
         state.playback.is_shuffled = true;
-        let index = state
-            .data
-            .library_view
-            .iter()
-            .position(|node| {
-                matches!(
-                    node,
-                    LibraryNode::Playlist { playlist, .. } if playlist.id == "playlist-1"
-                )
-            })
-            .expect("row exists");
+        let index = row(&state, "playlist-1");
 
         assert!(matches!(
             play_library_entry(&mut state, index),
@@ -3616,28 +3307,15 @@ mod tests {
         );
         assert_eq!(
             state.playback.playing_context,
-            Some(PlayingContext {
-                context_id: "playlist-1".to_string(),
-                is_album: false,
-            })
+            Some(playing("playlist-1", false))
         );
     }
 
     #[test]
     fn context_plays_carry_the_ui_track_id_for_the_post_play_sync() {
-        let mut state = library_with(vec![library_playlist("playlist-1")]);
+        let mut state = library_with(vec![playlist("playlist-1", "owner")]);
         state.playback.playing_track_id = Some("old-track".to_string());
-        let index = state
-            .data
-            .library_view
-            .iter()
-            .position(|node| {
-                matches!(
-                    node,
-                    LibraryNode::Playlist { playlist, .. } if playlist.id == "playlist-1"
-                )
-            })
-            .expect("row exists");
+        let index = row(&state, "playlist-1");
         assert!(matches!(
             play_library_entry(&mut state, index),
             Some(AppEvent::PlayContext { current_track_id: Some(ref id), .. }) if id == "old-track"
@@ -3645,17 +3323,7 @@ mod tests {
 
         let mut state = AppState::new();
         state.playback.playing_track_id = Some("old-track".to_string());
-        state.data.saved_albums = vec![crate::models::Album {
-            id: "album-1".to_string(),
-            name: "Album".to_string(),
-            artists: "Artist".to_string(),
-            image_url: None,
-            thumb_url: None,
-            release_year: "2024".to_string(),
-            release_date: None,
-            track_count: None,
-            group: None,
-        }];
+        state.data.saved_albums = vec![album("album-1", "Album")];
         assert!(matches!(
             play_album_at(&mut state, 0),
             Some(AppEvent::PlayContext { current_track_id: Some(ref id), is_album: true, .. }) if id == "old-track"
@@ -3754,52 +3422,22 @@ mod tests {
         assert!(open_library_entry(&mut state, 0).is_none());
     }
 
-    fn local_track(id: &str, path: &str) -> Track {
-        Track {
-            explicit: false,
-            added_by: None,
-            id: id.to_string(),
-            source: TrackSource::Local,
-            local_path: Some(PathBuf::from(path)),
-            name: id.to_string(),
-            artist: "Artist".to_string(),
-            album: String::new(),
-            added_at: None,
-            artist_id: None,
-            duration_ms: 1000,
-            image_url: None,
-            album_id: None,
-            artists: Vec::new(),
+    fn playing(context_id: &str, is_album: bool) -> PlayingContext {
+        PlayingContext {
+            context_id: context_id.to_string(),
+            is_album,
         }
     }
 
     fn spotify_track(id: &str) -> Track {
-        Track {
-            explicit: false,
-            added_by: None,
-            id: id.to_string(),
-            source: TrackSource::Spotify,
-            local_path: None,
-            name: id.to_string(),
-            artist: "Artist".to_string(),
-            album: String::new(),
-            added_at: None,
-            artist_id: None,
-            duration_ms: 1000,
-            image_url: None,
-            album_id: None,
-            artists: Vec::new(),
-        }
+        track_by(id, "Artist")
     }
 
     #[test]
     fn the_recent_tab_plays_its_rows_standalone_and_shares_the_selection() {
         let mut state = AppState::new();
         state.ui.active_view = ActiveView::Queue;
-        state.playback.playing_context = Some(PlayingContext {
-            context_id: "pl".to_string(),
-            is_album: false,
-        });
+        state.playback.playing_context = Some(playing("pl", false));
         state.data.queue = vec![spotify_track("q")];
         state.data.recent_plays = vec![
             crate::history::PlayRecord {
@@ -3824,7 +3462,7 @@ mod tests {
         assert_eq!(state.ui.queue_tab, crate::app::QueueTab::Recent);
         assert_eq!(state.queue_view_len(), 2);
         assert_eq!(
-            row_track(&state, 1).map(|track| track.id.as_str()),
+            state.queue_view_track(1).map(|track| track.id.as_str()),
             Some("r2")
         );
         let Some(AppEvent::PlayTrack {

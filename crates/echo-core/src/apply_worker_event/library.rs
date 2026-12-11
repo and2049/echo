@@ -3,8 +3,6 @@ use crate::{
     models::{LocalLibrary, LocalScanReport},
 };
 
-use super::misc::set_timed_status;
-
 pub fn handle_playlists_loaded(state: &mut AppState, playlists: Vec<crate::models::Playlist>) {
     state.data.playlists = playlists;
     state.compute_library_view();
@@ -48,8 +46,7 @@ pub fn handle_local_library_loaded(
 ) {
     state.data.local_library = library;
     state.compute_library_view();
-    set_timed_status(
-        state,
+    state.set_status(
         format!(
             "Local scan: {} files, {} added, {} updated, {} removed, {} skipped.",
             report.files_found,

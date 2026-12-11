@@ -27,16 +27,8 @@ pub fn handle_playback_started(
     item: PlaybackItem,
 ) {
     state.playback.is_playing = true;
-    state.playback.playing_track_id = Some(item.id.clone());
-    state.playback.playing_track_title = item.title.clone();
-    state.playback.playing_track_artist = item.artist.clone();
-    state.playback.playing_track_album_id = item.album_id.clone();
-    state.playback.playing_track_artist_id = item.artist_id.clone();
-    state.playback.playing_track_source = Some(item.source);
-    state.playback.playing_track_local_path = item.local_path.clone();
-    state.playback.playing_track_image_url = item.image_url.clone();
+    state.playback.set_item(&item);
     state.playback.previous_track_image = state.playback.playing_track_image.take();
-    state.playback.duration_ms = item.duration_ms;
     if !crate::session::complete_resume(state, app_tx, &item.id) {
         state.playback.progress_ms = 0;
     }
@@ -183,15 +175,7 @@ fn apply_synced_playback_item(
 ) {
     let track_changed = state.playback.playing_track_id.as_deref() != Some(item.id.as_str());
 
-    state.playback.playing_track_id = Some(item.id.clone());
-    state.playback.playing_track_title = item.title.clone();
-    state.playback.playing_track_artist = item.artist.clone();
-    state.playback.playing_track_album_id = item.album_id.clone();
-    state.playback.playing_track_artist_id = item.artist_id.clone();
-    state.playback.playing_track_source = Some(item.source);
-    state.playback.playing_track_local_path = item.local_path.clone();
-    state.playback.playing_track_image_url = item.image_url.clone();
-    state.playback.duration_ms = item.duration_ms;
+    state.playback.set_item(&item);
 
     if track_changed {
         state.playback.previous_track_image = state.playback.playing_track_image.take();

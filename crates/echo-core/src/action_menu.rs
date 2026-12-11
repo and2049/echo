@@ -2,7 +2,7 @@
 //! add-to-playlist picker they can open. The desktop context menu resolves an
 //! [`ActionMenuAction`] and calls [`run`].
 
-use crate::app::{ActiveView, AppState, SearchTab};
+use crate::app::AppState;
 use crate::events::AppEvent;
 use crate::models::{
     ActionMenuAction, ActionMenuContext, Playlist, Track, TrackListContext, TrackSource,
@@ -22,58 +22,29 @@ pub fn run(
             if ctx.source == TrackSource::Local {
                 if !ctx.album_name.is_empty() {
                     let album = ctx.album_name;
-                    let tracks: Vec<_> = state
-                        .data
-                        .local_library
-                        .to_tracks()
-                        .into_iter()
-                        .filter(|track| {
-                            state
-                                .data
-                                .local_library
-                                .tracks
-                                .iter()
-                                .find(|local| local.id == track.id)
-                                .is_some_and(|local| local.album == album)
-                        })
-                        .collect();
-                    if !tracks.is_empty() {
-                        state.show_generated_tracks(
-                            tracks,
-                            TrackListContext::generated(format!("local-album:{album}"), album),
-                        );
-                    }
+                    let context =
+                        TrackListContext::generated(format!("local-album:{album}"), album.clone());
+                    crate::intent::show_local_group(state, context, |local| local.album == album);
                 }
             } else if let Some(album_id) = ctx.album_id {
                 let context =
                     TrackListContext::album(album_id, ctx.album_name, ctx.artist_name, None);
-                state.begin_tracklist_load(context.clone());
-                return Some(AppEvent::LoadContextTracks(context));
+                return crate::intent::load_context(state, context);
             }
         }
         ActionMenuAction::GoToArtist => {
             if ctx.source == TrackSource::Local && !ctx.artist_name.is_empty() {
-                let artist = ctx.artist_name.clone();
-                let tracks: Vec<_> = state
-                    .data
-                    .local_library
-                    .to_tracks()
-                    .into_iter()
-                    .filter(|track| track.artist == artist)
-                    .collect();
-                if !tracks.is_empty() {
-                    state.show_generated_tracks(
-                        tracks,
-                        TrackListContext::generated(format!("local-artist:{artist}"), artist),
-                    );
-                }
+                let artist = ctx.artist_name;
+                let context =
+                    TrackListContext::generated(format!("local-artist:{artist}"), artist.clone());
+                crate::intent::show_local_group(state, context, |local| local.artist == artist);
             } else if let Some(artist_id) = ctx.artist_id {
-                state.begin_artist_page_load(artist_id.clone(), ctx.artist_name.clone(), None);
-                return Some(AppEvent::LoadArtistPage {
-                    artist_id,
-                    artist_name: Some(ctx.artist_name),
-                    artist_image_url: None,
-                });
+                let artist = crate::models::Artist {
+                    id: artist_id,
+                    name: ctx.artist_name,
+                    image_url: None,
+                };
+                return crate::intent::open_artist(state, artist);
             }
         }
         ActionMenuAction::AddToPlaylist => {
@@ -113,15 +84,15 @@ pub fn run(
                 "https://open.spotify.com/track/{}",
                 ctx.track_id
             )) {
-                Ok(()) => set_action_status(state, "Spotify link copied"),
-                Err(error) => set_action_status(state, &format!("Copy failed: {error}")),
+                Ok(()) => state.set_status("Spotify link copied", 3),
+                Err(error) => state.set_status(format!("Copy failed: {error}"), 3),
             }
         }
         ActionMenuAction::CopyPath => {
             if let Some(path) = ctx.local_path {
                 match crate::platform::copy_to_clipboard(&path.to_string_lossy()) {
-                    Ok(()) => set_action_status(state, "File path copied"),
-                    Err(error) => set_action_status(state, &format!("Copy failed: {error}")),
+                    Ok(()) => state.set_status("File path copied", 3),
+                    Err(error) => state.set_status(format!("Copy failed: {error}"), 3),
                 }
             }
         }
@@ -129,7 +100,7 @@ pub fn run(
             if let Some(path) = ctx.local_path
                 && let Err(error) = crate::platform::reveal_file(&path)
             {
-                set_action_status(state, &format!("Unable to open file manager: {error}"));
+                state.set_status(format!("Unable to open file manager: {error}"), 3);
             }
         }
     }
@@ -139,17 +110,16 @@ pub fn run(
 /// Display label for one menu entry, in the configured language and reflecting current
 /// liked/saved state.
 pub fn label(state: &AppState, ctx: &ActionMenuContext, action: ActionMenuAction) -> String {
-    let lang = &state.ui.library_config.language;
     match action {
-        ActionMenuAction::GoToAlbum => crate::i18n::t("actions.go_to_album", lang),
-        ActionMenuAction::GoToArtist => crate::i18n::t("actions.go_to_artist", lang),
-        ActionMenuAction::AddToPlaylist => crate::i18n::t("actions.add_to_playlist", lang),
-        ActionMenuAction::AddToQueue => crate::i18n::t("actions.add_to_queue", lang),
+        ActionMenuAction::GoToAlbum => state.t("actions.go_to_album"),
+        ActionMenuAction::GoToArtist => state.t("actions.go_to_artist"),
+        ActionMenuAction::AddToPlaylist => state.t("actions.add_to_playlist"),
+        ActionMenuAction::AddToQueue => state.t("actions.add_to_queue"),
         ActionMenuAction::ToggleLike => {
             if state.data.liked_tracks.contains(&ctx.track_id) {
-                crate::i18n::t("actions.unlike_track", lang)
+                state.t("actions.unlike_track")
             } else {
-                crate::i18n::t("actions.like_track", lang)
+                state.t("actions.like_track")
             }
         }
         ActionMenuAction::ToggleSavedAlbum => {
@@ -168,12 +138,6 @@ pub fn label(state: &AppState, ctx: &ActionMenuContext, action: ActionMenuAction
         ActionMenuAction::CopyPath => "Copy file path".to_string(),
         ActionMenuAction::OpenFolder => "Show in file manager".to_string(),
     }
-}
-
-fn set_action_status(state: &mut AppState, message: &str) {
-    state.ui.status_message = Some(message.to_string());
-    state.ui.status_message_expiry =
-        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
 }
 
 /// Playlists the user can add tracks to: their own Spotify playlists plus local playlists.
@@ -204,7 +168,7 @@ pub fn commit_playlist_add(state: &mut AppState, choice_index: usize) -> Option<
         let ids: Vec<_> = state.ui.operation_register.drain(..).collect();
         resolve_tracks_by_ids(state, &ids)
     } else {
-        selected_tracks_for_playlist(state)
+        crate::intent::focused_track(state).into_iter().collect()
     };
     let playlist = playlist.clone();
     state.ui.playlist_add_modal_open = false;
@@ -309,7 +273,7 @@ pub fn filtered_playlist_add_choices(state: &AppState) -> Vec<(usize, Playlist)>
 pub fn commit_filtered_playlist_add(state: &mut AppState, index: usize) -> Option<AppEvent> {
     if index == 0 {
         let tracks = if state.ui.operation_register.is_empty() {
-            selected_tracks_for_playlist(state)
+            crate::intent::focused_track(state).into_iter().collect()
         } else {
             resolve_tracks_by_ids(state, &state.ui.operation_register)
         };
@@ -319,7 +283,7 @@ pub fn commit_filtered_playlist_add(state: &mut AppState, index: usize) -> Optio
         let name = if tracks.len() == 1 {
             tracks[0].name.clone()
         } else {
-            crate::i18n::t("desktop.new_playlist", &state.ui.library_config.language)
+            state.t("desktop.new_playlist")
         };
         cancel_playlist_add(state);
         return Some(AppEvent::CreatePlaylistWithTracks { name, tracks });
@@ -335,34 +299,6 @@ pub fn cancel_playlist_add(state: &mut AppState) {
     state.ui.playlist_add_modal_open = false;
     state.ui.selected_playlist_modal_index = 0;
     state.ui.operation_register.clear();
-}
-
-fn selected_tracks_for_playlist(state: &AppState) -> Vec<Track> {
-    match state.ui.active_view {
-        ActiveView::TrackList => state
-            .data
-            .tracks
-            .get(state.ui.selected_track_index)
-            .cloned()
-            .into_iter()
-            .collect(),
-        ActiveView::SearchResults if state.ui.active_search_tab == SearchTab::Tracks => state
-            .data
-            .search_results
-            .tracks
-            .get(state.ui.selected_search_index)
-            .map(Track::from)
-            .into_iter()
-            .collect(),
-        ActiveView::Queue => state
-            .data
-            .queue
-            .get(state.ui.selected_queue_index)
-            .cloned()
-            .into_iter()
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 fn resolve_tracks_by_ids(state: &AppState, ids: &[String]) -> Vec<Track> {
@@ -401,9 +337,8 @@ fn find_track_by_id(state: &AppState, id: &str) -> Option<Track> {
             state
                 .data
                 .local_library
-                .to_tracks()
-                .into_iter()
-                .find(|track| track.id == id)
+                .track_by_id(id)
+                .map(crate::models::LocalTrack::to_track)
         })
 }
 
@@ -445,6 +380,22 @@ mod tests {
         state.ui.playlist_add_filter = "no matches".into();
         assert!(
             matches!(commit_filtered_playlist_add(&mut state, 0), Some(AppEvent::CreatePlaylistWithTracks { name, tracks }) if name == "track track" && tracks.len() == 1)
+        );
+    }
+
+    #[test]
+    fn adding_from_the_recent_tab_adds_the_row_shown() {
+        let mut state = AppState::new();
+        state.ui.active_view = ActiveView::Queue;
+        state.ui.queue_tab = crate::app::QueueTab::Recent;
+        state.data.queue = vec![spotify_track("queued")];
+        state.data.recent_plays = vec![crate::history::PlayRecord {
+            track: spotify_track("recent"),
+            played_at: String::new(),
+            context: None,
+        }];
+        assert!(
+            matches!(commit_filtered_playlist_add(&mut state, 0), Some(AppEvent::CreatePlaylistWithTracks { tracks, .. }) if tracks.len() == 1 && tracks[0].id == "recent")
         );
     }
 
@@ -524,40 +475,23 @@ mod tests {
     }
 
     use super::*;
-    use crate::models::TrackSource;
+    use crate::app::ActiveView;
 
     fn spotify_track(id: &str) -> Track {
         Track {
-            explicit: false,
-            added_by: None,
-            id: id.to_string(),
-            source: TrackSource::Spotify,
-            local_path: None,
             name: format!("track {id}"),
-            artist: "artist".to_string(),
             album: "album".to_string(),
-            added_at: None,
-            duration_ms: 1000,
-            image_url: None,
             album_id: Some("album-1".to_string()),
             artist_id: Some("artist-1".to_string()),
-            artists: Vec::new(),
+            ..crate::fixtures::track_by(id, "artist")
         }
     }
 
     fn owned_playlist(id: &str, owner_id: &str) -> Playlist {
         Playlist {
-            description: None,
-            public: None,
-            collaborative: false,
-            track_count: None,
-            snapshot_id: None,
-            id: id.to_string(),
             name: format!("playlist {id}"),
             owner: "owner".to_string(),
-            owner_id: owner_id.to_string(),
-            image_url: None,
-            thumb_url: None,
+            ..crate::fixtures::playlist(id, owner_id)
         }
     }
 

@@ -34,41 +34,33 @@ pub struct AppConfig {
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
 pub struct CacheData {
-    #[serde(default, serialize_with = "sorted_set")]
+    #[serde(serialize_with = "sorted_set")]
     /// Liked-state hearts: Spotify ids, kept in step by the Liked Songs sync, plus `local:`
     /// ids, which only echo knows about.
     pub liked_tracks: HashSet<String>,
-    #[serde(default)]
     pub playlists: Option<CachedEntry<Vec<Playlist>>>,
     /// The Spotify rootlist (playlist folders), so the sidebar opens with its folders in place.
-    #[serde(default)]
     pub spotify_rootlist: Vec<crate::models::RootlistEntry>,
-    #[serde(default)]
     pub saved_albums: Option<CachedEntry<Vec<Album>>>,
-    #[serde(default)]
     pub followed_artists: Option<CachedEntry<Vec<Artist>>>,
-    #[serde(default)]
     pub top_tracks: Option<CachedEntry<Vec<Track>>>,
     /// Only the default (medium) time range is persisted; other ranges live in the
     /// session cache alone.
-    #[serde(default)]
     pub top_artists: Option<CachedEntry<Vec<Artist>>>,
-    #[serde(default)]
     pub recently_played: Option<CachedEntry<Vec<Track>>>,
-    #[serde(default)]
     pub recent_history: Option<CachedEntry<crate::home::RecentHistory>>,
-    #[serde(default, serialize_with = "sorted_map")]
+    #[serde(serialize_with = "sorted_map")]
     pub recent_playlists: HashMap<String, CachedEntry<Playlist>>,
-    #[serde(default)]
     pub whats_new: Option<CachedEntry<Vec<Album>>>,
-    #[serde(default, serialize_with = "sorted_map")]
+    #[serde(serialize_with = "sorted_map")]
     pub context_tracks: HashMap<String, CachedEntry<ContextTracksCacheEntry>>,
-    #[serde(default, serialize_with = "sorted_map")]
+    #[serde(serialize_with = "sorted_map")]
     pub artist_pages: HashMap<String, CachedEntry<ArtistPageData>>,
-    #[serde(default, serialize_with = "sorted_map")]
+    #[serde(serialize_with = "sorted_map")]
     pub cooldowns: HashMap<String, u64>,
-    #[serde(default, serialize_with = "sorted_map")]
+    #[serde(serialize_with = "sorted_map")]
     pub cooldown_failures: HashMap<String, u32>,
 }
 
@@ -114,12 +106,6 @@ impl<T: Clone> CachedEntry<T> {
 }
 
 impl CacheData {
-    pub fn get_recent_playlist(&self, id: &str) -> Option<Playlist> {
-        self.recent_playlists
-            .get(id)
-            .and_then(|entry| entry.fresh_value(ARTIST_PAGE_CACHE_TTL))
-    }
-
     pub fn set_recent_playlist(&mut self, playlist: Playlist) {
         self.recent_playlists
             .retain(|_, entry| is_fresh(entry.fetched_at, ARTIST_PAGE_CACHE_TTL));
@@ -214,16 +200,6 @@ impl CacheData {
         self.whats_new = Some(CachedEntry::new(albums));
     }
 
-    pub fn get_context_tracks(
-        &self,
-        context: &TrackListContext,
-    ) -> Option<ContextTracksCacheEntry> {
-        let ttl = context_cache_ttl(context)?;
-        self.context_tracks
-            .get(&context_cache_key(context)?)
-            .and_then(|entry| entry.fresh_value(ttl))
-    }
-
     pub fn get_context_tracks_entry(
         &self,
         context: &TrackListContext,
@@ -253,12 +229,6 @@ impl CacheData {
             .remove(&format!("playlist:{playlist_id}"));
     }
 
-    pub fn get_artist_page(&self, artist_id: &str) -> Option<ArtistPageData> {
-        self.artist_pages
-            .get(artist_id)
-            .and_then(|entry| entry.fresh_value(ARTIST_PAGE_CACHE_TTL))
-    }
-
     pub fn get_artist_page_entry(&self, artist_id: &str) -> Option<CachedEntry<ArtistPageData>> {
         self.artist_pages.get(artist_id).cloned()
     }
@@ -271,13 +241,6 @@ impl CacheData {
     pub fn set_artist_page(&mut self, artist_id: String, page: ArtistPageData) {
         self.clear_cooldown(&format!("artist_page:{artist_id}"));
         self.artist_pages.insert(artist_id, CachedEntry::new(page));
-    }
-
-    pub fn set_cooldown(&mut self, key: impl Into<String>, retry_after: Duration) {
-        self.cooldowns.insert(
-            key.into(),
-            now_epoch_secs().saturating_add(retry_after.as_secs().max(1)),
-        );
     }
 
     pub fn record_rate_limit_cooldown(
@@ -353,16 +316,6 @@ pub fn context_cache_key(context: &TrackListContext) -> Option<String> {
     }
 }
 
-fn context_cache_ttl(context: &TrackListContext) -> Option<Duration> {
-    match context.kind {
-        TrackListContextKind::Playlist => Some(PLAYLIST_TRACKS_CACHE_TTL),
-        TrackListContextKind::Album => Some(ALBUM_TRACKS_CACHE_TTL),
-        TrackListContextKind::Generated
-        | TrackListContextKind::LocalLibrary
-        | TrackListContextKind::LocalPlaylist => None,
-    }
-}
-
 fn context_refresh_ttl(context: &TrackListContext) -> Duration {
     match context.kind {
         TrackListContextKind::Playlist => PLAYLIST_TRACKS_REFRESH_TTL,
@@ -373,99 +326,64 @@ fn context_refresh_ttl(context: &TrackListContext) -> Duration {
     }
 }
 
-fn default_language() -> String {
-    "en".to_string()
-}
-
 #[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
 pub struct LibraryConfig {
-    #[serde(default = "default_auto_update")]
     pub auto_update: bool,
-    #[serde(default)]
     pub recent_searches: Vec<String>,
-    #[serde(default)]
     pub pinned: Vec<String>,
-    #[serde(default)]
     pub folders: Vec<Folder>,
     /// Ids of the Spotify folders left expanded in the sidebar. The folders themselves come
     /// from Spotify; this is the only part of them echo stores.
-    #[serde(default)]
     pub open_spotify_folders: Vec<String>,
     /// Order the user dragged folders, and the rows inside Spotify folders, into. Rows are
     /// compared with the rows beside them only; ones not listed follow in their usual order.
     /// Purely echo's: nothing here is sent to Spotify.
-    #[serde(default)]
     pub library_order: Vec<String>,
-    #[serde(default)]
     pub sort_mode: SortMode,
     /// Explicit ordering of the loose (unpinned, unfoldered) playlists, written by drag
     /// reordering in the desktop app. Applies under `SortMode::Default`; playlists not listed
     /// keep their API order after the listed ones.
-    #[serde(default)]
     pub playlist_order: Vec<String>,
     /// The theme in effect when the config was last saved. Since themes are chosen per
     /// appearance (`dark_theme` / `light_theme`), this is only read to migrate configs written
     /// before those existed; it is still written so an older echo opens with the same look.
-    #[serde(default)]
     pub active_theme: Option<String>,
     /// Dark, light, or follow the system. `None` until the first run with this setting, when
     /// it is filled in from `active_theme` (see `theme::migrate_selection`).
-    #[serde(default)]
     pub theme_mode: Option<ThemeMode>,
     /// The theme used while the appearance is dark.
-    #[serde(default)]
     pub dark_theme: Option<String>,
     /// The theme used while the appearance is light.
-    #[serde(default)]
     pub light_theme: Option<String>,
-    #[serde(default = "default_language")]
     pub language: String,
-    #[serde(default)]
     pub cover_img_pixels: u32,
-    #[serde(default)]
     pub condensed_lyrics_enabled: bool,
-    #[serde(default = "default_vis_bins")]
     pub vis_bins: usize,
-    #[serde(default = "default_enable_visualizer")]
     pub enable_visualizer: bool,
-    #[serde(default)]
     pub local_music_dir: Option<PathBuf>,
-    #[serde(default = "default_volume")]
     pub volume: u32,
-    #[serde(default)]
     pub relative_line_numbers: bool,
-    #[serde(default = "default_bitrate")]
     pub bitrate: u32,
-    #[serde(default = "default_normalisation")]
     pub normalisation: bool,
-    #[serde(default = "default_normalisation_pregain")]
     pub normalisation_pregain: f64,
     /// The picture behind the desktop app's immersive view.
-    #[serde(default)]
     pub immersive_backdrop: BackdropMode,
     /// Desktop window geometry, so a resized window comes back the same size. `None` until the
     /// desktop app has been run and closed at least once.
-    #[serde(default)]
     pub sidebar_width: Option<f32>,
-    #[serde(default)]
     pub sidebar_collapsed: Option<bool>,
     /// The desktop app's docked right-hand panel, if one was open when it last closed.
-    #[serde(default)]
     pub right_panel: Option<RightPanel>,
     /// One desktop dock width, shared by queue and lyrics.
-    #[serde(default)]
     pub right_panel_width: Option<f32>,
-    #[serde(default)]
     pub window_bounds: Option<WindowBoundsConfig>,
     /// The desktop close button hides the window to the tray and keeps playing.
-    #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
     /// The `time_range` window used by the Top Tracks / Top Artists browse lists.
-    #[serde(default)]
     pub top_items_range: crate::models::TopItemsRange,
     /// Remembered shuffle/repeat per Spotify playlist id, restored when that playlist starts
     /// playing. Kept last so the TOML tables serialize after the scalar fields.
-    #[serde(default)]
     pub playlist_playback: std::collections::HashMap<String, PlaylistPlaybackPref>,
 }
 
@@ -491,42 +409,10 @@ pub struct WindowBoundsConfig {
     pub height: f32,
 }
 
-fn default_volume() -> u32 {
-    100
-}
-
-fn default_bitrate() -> u32 {
-    320
-}
-
-fn default_normalisation() -> bool {
-    true
-}
-
-fn default_normalisation_pregain() -> f64 {
-    3.0
-}
-
-fn default_enable_visualizer() -> bool {
-    false
-}
-
-fn default_vis_bins() -> usize {
-    9
-}
-
-fn default_close_to_tray() -> bool {
-    true
-}
-
-fn default_auto_update() -> bool {
-    true
-}
-
 impl Default for LibraryConfig {
     fn default() -> Self {
         Self {
-            auto_update: default_auto_update(),
+            auto_update: true,
             recent_searches: Vec::new(),
             pinned: vec![],
             folders: vec![],
@@ -541,14 +427,14 @@ impl Default for LibraryConfig {
             language: "en".to_string(),
             cover_img_pixels: 0,
             condensed_lyrics_enabled: false,
-            vis_bins: 7,
+            vis_bins: 9,
             enable_visualizer: false,
             local_music_dir: None,
             volume: 100,
             relative_line_numbers: false,
             bitrate: 320,
             normalisation: true,
-            normalisation_pregain: default_normalisation_pregain(),
+            normalisation_pregain: 3.0,
             immersive_backdrop: BackdropMode::default(),
             sidebar_width: None,
             sidebar_collapsed: None,
@@ -826,22 +712,14 @@ impl AppConfig {
     }
 
     pub fn load_local_library() -> LocalLibrary {
-        let path = Self::local_library_path();
-        if let Ok(contents) = fs::read_to_string(&path) {
-            serde_json::from_str(&contents).unwrap_or_default()
-        } else {
-            LocalLibrary::default()
-        }
+        read_json(&Self::local_library_path()).unwrap_or_default()
     }
 
     pub fn save_local_library(library: &LocalLibrary) -> Result<()> {
-        let path = Self::local_library_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let contents = serde_json::to_string_pretty(library)?;
-        fs::write(path, contents)?;
-        Ok(())
+        write_file(
+            &Self::local_library_path(),
+            serde_json::to_string_pretty(library)?,
+        )
     }
 
     pub fn local_playlists_path() -> PathBuf {
@@ -849,22 +727,14 @@ impl AppConfig {
     }
 
     pub fn load_local_playlists() -> LocalPlaylists {
-        let path = Self::local_playlists_path();
-        if let Ok(contents) = fs::read_to_string(&path) {
-            serde_json::from_str(&contents).unwrap_or_default()
-        } else {
-            LocalPlaylists::default()
-        }
+        read_json(&Self::local_playlists_path()).unwrap_or_default()
     }
 
     pub fn save_local_playlists(playlists: &LocalPlaylists) -> Result<()> {
-        let path = Self::local_playlists_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let contents = serde_json::to_string_pretty(playlists)?;
-        fs::write(path, contents)?;
-        Ok(())
+        write_file(
+            &Self::local_playlists_path(),
+            serde_json::to_string_pretty(playlists)?,
+        )
     }
 
     pub fn local_artwork_dir() -> PathBuf {
@@ -1125,8 +995,21 @@ fn content_hash(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
+/// `path` parsed as JSON; `None` when it is missing or unreadable.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+pub(crate) fn write_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, contents)?;
+    Ok(())
+}
+
 /// Writes beside `path` first, so an interrupted write leaves the previous file intact.
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -1271,11 +1154,6 @@ fn load_themes_from_paths(
 
     fs::create_dir_all(&user_theme_dir)?;
     load_themes_from_dir(&mut themes, user_theme_dir, DuplicateTheme::NamespaceUser)?;
-
-    if themes.is_empty() {
-        themes.insert("echo".to_string(), bundled_default_theme());
-    }
-
     Ok(themes)
 }
 
@@ -1572,6 +1450,41 @@ mod tests {
         }
     }
     #[test]
+    fn visualizer_bins_are_the_same_with_or_without_a_config_file() {
+        let parsed: LibraryConfig = toml::from_str("").unwrap();
+        let without_library: AppConfig = toml::from_str("").unwrap();
+        assert_eq!(parsed.vis_bins, 9);
+        assert_eq!(LibraryConfig::default().vis_bins, 9);
+        assert_eq!(without_library.library.vis_bins, 9);
+    }
+
+    #[test]
+    fn missing_library_settings_take_their_defaults() {
+        let toml = |config: &LibraryConfig| toml::to_string(config).unwrap();
+        let empty: LibraryConfig = toml::from_str("").unwrap();
+        assert_eq!(toml(&empty), toml(&LibraryConfig::default()));
+
+        let partial: LibraryConfig = toml::from_str("volume = 40").unwrap();
+        let expected = LibraryConfig {
+            volume: 40,
+            ..LibraryConfig::default()
+        };
+        assert_eq!(toml(&partial), toml(&expected));
+    }
+
+    #[test]
+    fn missing_cache_sections_take_their_defaults() {
+        let json = |cache: &CacheData| serde_json::to_string(cache).unwrap();
+        let empty: CacheData = serde_json::from_str("{}").unwrap();
+        assert_eq!(json(&empty), json(&CacheData::default()));
+
+        let partial: CacheData = serde_json::from_str(r#"{"cooldowns":{"a":1}}"#).unwrap();
+        let mut expected = CacheData::default();
+        expected.cooldowns.insert("a".to_string(), 1);
+        assert_eq!(json(&partial), json(&expected));
+    }
+
+    #[test]
     fn recent_searches_default_empty_and_round_trip() {
         let mut config: LibraryConfig = toml::from_str("").unwrap();
         assert!(config.recent_searches.is_empty());
@@ -1582,26 +1495,27 @@ mod tests {
     }
     #[test]
     fn recent_playlist_cache_round_trips_and_expires_after_twenty_four_hours() {
-        let playlist: Playlist = serde_json::from_value(
-            serde_json::json!({"id":"p","name":"P","owner":"O","owner_id":"o","image_url":null}),
-        )
-        .unwrap();
+        let playlist = |id: &str| Playlist {
+            name: id.to_uppercase(),
+            ..crate::fixtures::playlist(id, "")
+        };
         let mut cache = CacheData::default();
-        cache.set_recent_playlist(playlist);
+        cache.set_recent_playlist(playlist("p"));
         let mut cache: CacheData =
             serde_json::from_str(&serde_json::to_string(&cache).unwrap()).unwrap();
-        assert_eq!(cache.get_recent_playlist("p").unwrap().name, "P");
+        assert_eq!(cache.recent_playlists["p"].value.name, "P");
+        cache.set_recent_playlist(playlist("q"));
+        assert!(cache.recent_playlists.contains_key("p"));
         cache.recent_playlists.get_mut("p").unwrap().fetched_at =
             now_epoch_secs() - ARTIST_PAGE_CACHE_TTL.as_secs() - 1;
-        assert!(cache.get_recent_playlist("p").is_none());
-        assert!(cache.get_recent_playlist("absent").is_none());
+        cache.set_recent_playlist(playlist("q"));
+        assert!(!cache.recent_playlists.contains_key("p"));
     }
 
     use super::*;
     use crate::models::AlbumGroup;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    #[allow(dead_code)]
     fn unique_temp_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1662,7 +1576,7 @@ mod tests {
 
         cache.set_context_tracks(context.clone(), Vec::new());
 
-        assert!(cache.get_context_tracks(&context).is_none());
+        assert!(cache.get_context_tracks_entry(&context).is_none());
         assert!(cache.context_tracks.is_empty());
     }
 
@@ -1676,15 +1590,15 @@ mod tests {
         cache.set_context_tracks(library.clone(), Vec::new());
         cache.set_context_tracks(playlist.clone(), Vec::new());
 
-        assert!(cache.get_context_tracks(&library).is_none());
-        assert!(cache.get_context_tracks(&playlist).is_none());
+        assert!(cache.get_context_tracks_entry(&library).is_none());
+        assert!(cache.get_context_tracks_entry(&playlist).is_none());
         assert!(cache.context_tracks.is_empty());
     }
 
     #[test]
     fn persistent_cooldown_reports_remaining_then_expires() {
         let mut cache = CacheData::default();
-        cache.set_cooldown("top_tracks", Duration::from_secs(30));
+        cache.record_rate_limit_cooldown("top_tracks", Duration::from_secs(30));
 
         assert!(cache.cooldown_remaining("top_tracks").is_some());
 
@@ -1717,15 +1631,9 @@ mod tests {
             artist_name: "Artist".to_string(),
             image_url: None,
             albums: vec![Album {
-                id: "album".to_string(),
-                name: "Album".to_string(),
-                artists: "Artist".to_string(),
-                image_url: None,
-                thumb_url: None,
-                release_year: "2024".to_string(),
-                release_date: None,
                 track_count,
                 group: track_count.map(|_| AlbumGroup::Album),
+                ..crate::fixtures::album("album", "Album")
             }],
             top_tracks: Vec::new(),
             chips: Default::default(),
@@ -1735,32 +1643,25 @@ mod tests {
     }
 
     #[test]
-    fn artist_album_cache_missing_track_counts_requires_refresh() {
-        let entry = artist_page_entry(None, Duration::from_secs(60));
-
-        assert!(CacheData::artist_page_needs_album_refresh(&entry));
-    }
-
-    #[test]
-    fn artist_album_cache_missing_group_requires_refresh() {
-        let mut entry = artist_page_entry(Some(12), Duration::from_secs(60));
-        entry.value.albums[0].group = None;
-
-        assert!(CacheData::artist_page_needs_album_refresh(&entry));
-    }
-
-    #[test]
-    fn artist_album_cache_recent_complete_entry_does_not_refresh() {
-        let entry = artist_page_entry(Some(12), Duration::from_secs(60));
-
-        assert!(!CacheData::artist_page_needs_album_refresh(&entry));
-    }
-
-    #[test]
-    fn artist_album_cache_soft_stale_entry_requires_refresh() {
-        let entry = artist_page_entry(Some(12), ARTIST_ALBUMS_REFRESH_TTL + Duration::from_secs(1));
-
-        assert!(CacheData::artist_page_needs_album_refresh(&entry));
+    fn artist_album_cache_refreshes_when_soft_stale_or_missing_metadata() {
+        let recent = Duration::from_secs(60);
+        let stale = ARTIST_ALBUMS_REFRESH_TTL + Duration::from_secs(1);
+        for (case, track_count, keep_group, age, refresh) in [
+            ("missing track count", None, true, recent, true),
+            ("missing group", Some(12), false, recent, true),
+            ("recent and complete", Some(12), true, recent, false),
+            ("soft stale", Some(12), true, stale, true),
+        ] {
+            let mut entry = artist_page_entry(track_count, age);
+            if !keep_group {
+                entry.value.albums[0].group = None;
+            }
+            assert_eq!(
+                CacheData::artist_page_needs_album_refresh(&entry),
+                refresh,
+                "{case}"
+            );
+        }
     }
 
     #[test]
@@ -1772,7 +1673,6 @@ mod tests {
             .artist_pages
             .insert("artist".to_string(), entry.clone());
 
-        assert!(cache.get_artist_page("artist").is_none());
         assert_eq!(
             cache.get_artist_page_entry("artist").and_then(|entry| entry
                 .value
@@ -1786,17 +1686,9 @@ mod tests {
     #[test]
     fn library_list_soft_stale_entry_requires_refresh() {
         let mut entry = CachedEntry::new(vec![Playlist {
-            description: None,
-            public: None,
-            collaborative: false,
-            track_count: None,
-            snapshot_id: None,
-            id: "playlist".to_string(),
             name: "Playlist".to_string(),
             owner: "Owner".to_string(),
-            owner_id: "owner".to_string(),
-            image_url: None,
-            thumb_url: None,
+            ..crate::fixtures::playlist("playlist", "owner")
         }]);
         entry.fetched_at = now_epoch_secs().saturating_sub(LIBRARY_LIST_REFRESH_TTL.as_secs() + 1);
 
@@ -1828,7 +1720,6 @@ mod tests {
             .expect("context cache entry")
             .fetched_at = now_epoch_secs().saturating_sub(PLAYLIST_TRACKS_CACHE_TTL.as_secs() + 1);
 
-        assert!(cache.get_context_tracks(&context).is_none());
         assert!(cache.get_context_tracks_entry(&context).is_some());
     }
 

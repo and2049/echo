@@ -256,6 +256,33 @@ impl PlaybackState {
         self.playback_last_updated_at = Some(std::time::Instant::now());
     }
 
+    /// The playing track's fields, as one value.
+    pub fn item(&self) -> Option<crate::models::PlaybackItem> {
+        Some(crate::models::PlaybackItem {
+            id: self.playing_track_id.clone()?,
+            source: self.playing_track_source.unwrap_or_default(),
+            local_path: self.playing_track_local_path.clone(),
+            title: self.playing_track_title.clone(),
+            artist: self.playing_track_artist.clone(),
+            duration_ms: self.duration_ms,
+            image_url: self.playing_track_image_url.clone(),
+            album_id: self.playing_track_album_id.clone(),
+            artist_id: self.playing_track_artist_id.clone(),
+        })
+    }
+
+    pub fn set_item(&mut self, item: &crate::models::PlaybackItem) {
+        self.playing_track_id = Some(item.id.clone());
+        self.playing_track_title = item.title.clone();
+        self.playing_track_artist = item.artist.clone();
+        self.playing_track_album_id = item.album_id.clone();
+        self.playing_track_artist_id = item.artist_id.clone();
+        self.playing_track_source = Some(item.source);
+        self.playing_track_local_path = item.local_path.clone();
+        self.playing_track_image_url = item.image_url.clone();
+        self.duration_ms = item.duration_ms;
+    }
+
     pub fn toggle_mute_target(&mut self) -> u32 {
         if self.volume == 0 {
             self.previous_volume.take().unwrap_or(100).max(1)
@@ -304,7 +331,6 @@ pub struct DataState {
     // Artist page
     pub artist_page_data: Option<ArtistPageData>,
     pub pending_artist_page_id: Option<String>,
-    pub artist_page_loading: bool,
     pub artist_albums_loading: bool,
     pub artist_top_tracks_loading: bool,
 }
@@ -384,7 +410,6 @@ impl DataState {
             devices: Vec::new(),
             artist_page_data: None,
             pending_artist_page_id: None,
-            artist_page_loading: false,
             artist_albums_loading: false,
             artist_top_tracks_loading: false,
         }
@@ -410,7 +435,6 @@ pub enum ActiveView {
     TrackList,
     SearchResults,
     Queue,
-    Devices,
     ArtistList,
     ArtistPage,
     WhatsNew,
@@ -424,8 +448,18 @@ pub enum QueueRow<'a> {
 }
 
 impl AppState {
+    pub fn set_status(&mut self, message: impl Into<String>, secs: u64) {
+        self.ui.status_message = Some(message.into());
+        self.ui.status_message_expiry =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
+    }
+
+    pub fn t(&self, key: &str) -> String {
+        crate::i18n::t(key, &self.ui.library_config.language)
+    }
+
     pub fn queue_rows(&self) -> Vec<QueueRow<'_>> {
-        let t = |key: &str| crate::i18n::t(key, &self.ui.library_config.language);
+        let t = |key: &str| self.t(key);
         let manual = self.data.manual_queue.len().min(self.data.queue.len());
         let mut rows = Vec::with_capacity(self.data.queue.len() + 2);
         if manual > 0 {
@@ -472,12 +506,6 @@ impl AppState {
                 .get(index)
                 .map(|record| &record.track),
         }
-    }
-
-    pub fn queue_view_tracks(&self, start: usize, end: usize) -> Vec<Track> {
-        (start..=end)
-            .filter_map(|index| self.queue_view_track(index).cloned())
-            .collect()
     }
 
     fn playing_context_name(&self) -> Option<String> {
@@ -589,7 +617,10 @@ impl Default for AppState {
 
 impl AppState {
     pub fn new() -> Self {
-        let config = crate::config::AppConfig::load();
+        Self::from_config(&crate::config::AppConfig::load())
+    }
+
+    pub fn from_config(config: &crate::config::AppConfig) -> Self {
         let condensed_lyrics_enabled = config.library.condensed_lyrics_enabled;
         let vis_bins = config.library.vis_bins;
         let has_local_music_dir = config.library.local_music_dir.is_some();
@@ -649,7 +680,6 @@ impl AppState {
                 ActiveView::SearchResults => self.ui.selected_search_index,
                 ActiveView::Queue => self.ui.selected_queue_index,
                 ActiveView::Library => self.ui.selected_playlist_index,
-                ActiveView::Devices => self.ui.selected_device_index,
                 ActiveView::ArtistList => self.ui.selected_artist_index,
                 ActiveView::ArtistPage => self.ui.artist_page_album_index,
                 ActiveView::WhatsNew => self.ui.selected_whats_new_index,
@@ -671,35 +701,43 @@ impl AppState {
             .map(|track| track.id.clone());
 
         if sort == TrackSort::Original {
-            self.data.tracks.clone_from(&self.data.original_tracks);
+            // A freshly loaded list already is the original; comparing allocates nothing.
+            if self.data.tracks != self.data.original_tracks {
+                self.data.tracks.clone_from(&self.data.original_tracks);
+            }
             if !self.ui.track_sort_ascending {
                 self.data.tracks.reverse();
             }
         } else {
-            self.data.tracks.sort_by(|left, right| {
-                let order = match sort {
-                    TrackSort::Title => left.name.to_lowercase().cmp(&right.name.to_lowercase()),
-                    TrackSort::Artist => {
-                        left.artist.to_lowercase().cmp(&right.artist.to_lowercase())
-                    }
-                    TrackSort::Album => left.album.to_lowercase().cmp(&right.album.to_lowercase()),
-                    TrackSort::Duration => left.duration_ms.cmp(&right.duration_ms),
-                    TrackSort::Added => left.added_at.cmp(&right.added_at),
-                    TrackSort::AddedBy => left
-                        .added_by
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .cmp(&right.added_by.as_deref().unwrap_or_default().to_lowercase()),
-                    TrackSort::Original => std::cmp::Ordering::Equal,
-                };
-                let order = order.then_with(|| left.id.cmp(&right.id));
-                if self.ui.track_sort_ascending {
-                    order
+            // Each key is built once per track rather than once per comparison.
+            let mut keyed: Vec<_> = std::mem::take(&mut self.data.tracks)
+                .into_iter()
+                .map(|track| {
+                    let text = match sort {
+                        TrackSort::Title => track.name.to_lowercase(),
+                        TrackSort::Artist => track.artist.to_lowercase(),
+                        TrackSort::Album => track.album.to_lowercase(),
+                        TrackSort::AddedBy => {
+                            track.added_by.as_deref().unwrap_or_default().to_lowercase()
+                        }
+                        _ => String::new(),
+                    };
+                    let duration = (sort == TrackSort::Duration).then_some(track.duration_ms);
+                    let added = (sort == TrackSort::Added)
+                        .then(|| track.added_at.clone())
+                        .flatten();
+                    ((text, duration, added, track.id.clone()), track)
+                })
+                .collect();
+            let ascending = self.ui.track_sort_ascending;
+            keyed.sort_by(|(left, _), (right, _)| {
+                if ascending {
+                    left.cmp(right)
                 } else {
-                    order.reverse()
+                    right.cmp(left)
                 }
             });
+            self.data.tracks = keyed.into_iter().map(|(_, track)| track).collect();
         }
         self.ui.track_sort = sort;
         self.ui.selected_track_index = selected_id
@@ -816,17 +854,10 @@ impl AppState {
         // 0. Liked Songs (Always at the top)
         view.push(LibraryNode::Playlist {
             playlist: crate::models::Playlist {
-                description: None,
-                public: None,
-                collaborative: false,
-                track_count: None,
-                snapshot_id: None,
                 id: "LIKED_SONGS".to_string(),
                 name: "Liked Songs".to_string(),
-                owner: String::new(),
                 owner_id: "spotify".to_string(),
-                image_url: None,
-                thumb_url: None,
+                ..Default::default()
             },
             indent: 0,
         });
@@ -836,17 +867,11 @@ impl AppState {
         {
             view.push(LibraryNode::Playlist {
                 playlist: crate::models::Playlist {
-                    description: None,
-                    public: None,
-                    collaborative: false,
-                    track_count: None,
-                    snapshot_id: None,
                     id: "local-library".to_string(),
                     name: "Local Music".to_string(),
                     owner: "Local".to_string(),
                     owner_id: "local".to_string(),
-                    image_url: None,
-                    thumb_url: None,
+                    ..Default::default()
                 },
                 indent: 0,
             });
@@ -1057,29 +1082,28 @@ impl AppState {
     }
 
     pub fn begin_tracklist_load(&mut self, context: TrackListContext) {
-        let context_changed = self.ui.active_view != ActiveView::TrackList
-            || self
-                .data
-                .active_tracklist_context
-                .as_ref()
-                .is_none_or(|active| active.id != context.id || active.kind != context.kind);
-        if context_changed {
-            self.push_view_history();
-        }
-        self.ui.active_view = ActiveView::TrackList;
-        self.data.tracks.clear();
-        self.ui.selected_track_index = 0;
-        self.data.active_tracklist_context = Some(context.clone());
-        self.data.active_context_details = None;
-        self.data.original_tracks.clear();
-        self.ui.track_sort = TrackSort::Original;
-        self.ui.track_sort_ascending = true;
-        self.data.tracklist_image_url = context.image_url.clone();
-        self.clear_header_image();
-        self.clear_pending_artist_page();
+        self.open_tracklist(context, Vec::new());
     }
 
     pub fn show_generated_tracks(&mut self, tracks: Vec<Track>, context: TrackListContext) {
+        self.open_tracklist(context, tracks);
+    }
+
+    pub fn show_local_library(&mut self) {
+        let tracks = self.data.local_library.to_tracks();
+        self.open_tracklist(TrackListContext::local_library(), tracks);
+    }
+
+    pub fn show_local_playlist(&mut self, playlist_id: &str, title: String) {
+        let tracks = self
+            .data
+            .local_playlists
+            .tracks_for_playlist(playlist_id, &self.data.local_library);
+        let context = TrackListContext::local_playlist(playlist_id.to_string(), title);
+        self.open_tracklist(context, tracks);
+    }
+
+    fn open_tracklist(&mut self, context: TrackListContext, tracks: Vec<Track>) {
         let context_changed = self.ui.active_view != ActiveView::TrackList
             || self
                 .data
@@ -1090,65 +1114,12 @@ impl AppState {
             self.push_view_history();
         }
         self.ui.active_view = ActiveView::TrackList;
+        self.data.original_tracks.clone_from(&tracks);
         self.data.tracks = tracks;
         self.ui.selected_track_index = 0;
+        self.data.tracklist_image_url = context.image_url.clone();
         self.data.active_tracklist_context = Some(context);
         self.data.active_context_details = None;
-        self.data.original_tracks = self.data.tracks.clone();
-        self.ui.track_sort = TrackSort::Original;
-        self.ui.track_sort_ascending = true;
-        self.data.tracklist_image_url = None;
-        self.clear_header_image();
-        self.clear_pending_artist_page();
-    }
-
-    pub fn show_local_library(&mut self) {
-        let context = TrackListContext::local_library();
-        if self.ui.active_view != ActiveView::TrackList
-            || self
-                .data
-                .active_tracklist_context
-                .as_ref()
-                .map(|active| &active.id)
-                != Some(&context.id)
-        {
-            self.push_view_history();
-        }
-        self.ui.active_view = ActiveView::TrackList;
-        self.data.tracks = self.data.local_library.to_tracks();
-        self.ui.selected_track_index = 0;
-        self.data.active_tracklist_context = Some(context);
-        self.data.active_context_details = None;
-        self.data.tracklist_image_url = None;
-        self.data.original_tracks = self.data.tracks.clone();
-        self.ui.track_sort = TrackSort::Original;
-        self.ui.track_sort_ascending = true;
-        self.clear_header_image();
-        self.clear_pending_artist_page();
-    }
-
-    pub fn show_local_playlist(&mut self, playlist_id: &str, title: String) {
-        let context = TrackListContext::local_playlist(playlist_id.to_string(), title);
-        if self.ui.active_view != ActiveView::TrackList
-            || self
-                .data
-                .active_tracklist_context
-                .as_ref()
-                .map(|active| &active.id)
-                != Some(&context.id)
-        {
-            self.push_view_history();
-        }
-        self.ui.active_view = ActiveView::TrackList;
-        self.data.tracks = self
-            .data
-            .local_playlists
-            .tracks_for_playlist(playlist_id, &self.data.local_library);
-        self.ui.selected_track_index = 0;
-        self.data.active_tracklist_context = Some(context);
-        self.data.active_context_details = None;
-        self.data.tracklist_image_url = None;
-        self.data.original_tracks = self.data.tracks.clone();
         self.ui.track_sort = TrackSort::Original;
         self.ui.track_sort_ascending = true;
         self.clear_header_image();
@@ -1190,7 +1161,6 @@ impl AppState {
         self.data.pending_artist_page_id = Some(artist_id);
         self.ui.artist_page_album_index = 0;
         self.ui.artist_discography_filter = DiscographyFilter::All;
-        self.data.artist_page_loading = true;
         self.data.artist_albums_loading = true;
         self.data.artist_top_tracks_loading = true;
         self.ui.active_view = ActiveView::ArtistPage;
@@ -1199,7 +1169,6 @@ impl AppState {
 
     pub fn clear_pending_artist_page(&mut self) {
         self.data.pending_artist_page_id = None;
-        self.data.artist_page_loading = false;
         self.data.artist_albums_loading = false;
         self.data.artist_top_tracks_loading = false;
     }
@@ -1283,7 +1252,6 @@ mod tests {
         ));
 
         assert_eq!(state.data.pending_artist_page_id, None);
-        assert!(!state.data.artist_page_loading);
     }
 
     #[test]
@@ -1341,6 +1309,27 @@ mod tests {
     }
 
     #[test]
+    fn set_status_sets_the_message_and_its_expiry() {
+        let mut state = AppState::new();
+        let before = std::time::Instant::now();
+        state.set_status("Saved", 4);
+        let after = std::time::Instant::now();
+        assert_eq!(state.ui.status_message.as_deref(), Some("Saved"));
+        let expiry = state.ui.status_message_expiry.unwrap();
+        let secs = std::time::Duration::from_secs(4);
+        assert!(before + secs <= expiry && expiry <= after + secs);
+    }
+
+    #[test]
+    fn t_looks_up_the_configured_language() {
+        let mut state = AppState::new();
+        state.ui.library_config.language = "zh-CN".to_string();
+        let translated = state.t("ui.queue_next_up");
+        assert_eq!(translated, crate::i18n::t("ui.queue_next_up", "zh-CN"));
+        assert_ne!(translated, crate::i18n::t("ui.queue_next_up", "en"));
+    }
+
+    #[test]
     fn progress_capped_at_duration() {
         let mut state = AppState::new();
         state.playback.duration_ms = 5000;
@@ -1395,20 +1384,9 @@ mod tests {
     fn track_sort_preserves_selection_and_original_order() {
         let mut state = AppState::new();
         let track = |id: &str, name: &str, duration_ms| crate::models::Track {
-            explicit: false,
-            added_by: None,
-            id: id.to_string(),
-            source: crate::models::TrackSource::Spotify,
-            local_path: None,
             name: name.to_string(),
-            artist: String::new(),
-            album: String::new(),
-            added_at: None,
             duration_ms,
-            image_url: None,
-            album_id: None,
-            artist_id: None,
-            artists: Vec::new(),
+            ..crate::fixtures::track(id)
         };
         state.data.tracks = vec![track("b", "Beta", 2), track("a", "Alpha", 3)];
         state.data.original_tracks = state.data.tracks.clone();
@@ -1424,6 +1402,34 @@ mod tests {
 
         state.sort_tracks(TrackSort::Original);
         assert_eq!(state.data.tracks[0].id, "b");
+    }
+
+    #[test]
+    fn track_sorts_ignore_case_and_break_ties_by_id_in_either_direction() {
+        let mut state = AppState::new();
+        let track = |id: &str, name: &str, added_at: Option<&str>| crate::models::Track {
+            name: name.to_string(),
+            added_at: added_at.map(str::to_string),
+            ..crate::fixtures::track(id)
+        };
+        state.data.tracks = vec![
+            track("c", "beta", Some("2")),
+            track("a", "Beta", None),
+            track("b", "alpha", Some("1")),
+        ];
+        let ids = |state: &AppState| -> Vec<String> {
+            state.data.tracks.iter().map(|t| t.id.clone()).collect()
+        };
+        state.sort_tracks(TrackSort::Title);
+        assert_eq!(ids(&state), ["b", "a", "c"]);
+        state.ui.track_sort_ascending = false;
+        state.sort_tracks(TrackSort::Title);
+        assert_eq!(ids(&state), ["c", "a", "b"]);
+        state.sort_tracks(TrackSort::Added);
+        assert_eq!(ids(&state), ["a", "b", "c"]);
+        state.ui.track_sort_ascending = false;
+        state.sort_tracks(TrackSort::Added);
+        assert_eq!(ids(&state), ["c", "b", "a"]);
     }
 
     #[test]
@@ -1453,20 +1459,9 @@ mod tests {
         let mut state = AppState::new();
         state.show_generated_tracks(
             vec![crate::models::Track {
-                explicit: false,
-                added_by: None,
-                id: "track".to_string(),
-                source: crate::models::TrackSource::Spotify,
-                local_path: None,
                 name: "Track".to_string(),
-                artist: String::new(),
-                album: String::new(),
-                added_at: None,
                 duration_ms: 0,
-                image_url: None,
-                album_id: None,
-                artist_id: None,
-                artists: Vec::new(),
+                ..crate::fixtures::track("track")
             }],
             TrackListContext::generated("one", "One"),
         );
@@ -1485,20 +1480,9 @@ mod tests {
         let mut state = AppState::new();
         state.show_generated_tracks(
             vec![crate::models::Track {
-                explicit: false,
-                added_by: None,
-                id: "track".to_string(),
-                source: crate::models::TrackSource::Spotify,
-                local_path: None,
                 name: "Track".to_string(),
-                artist: String::new(),
-                album: String::new(),
-                added_at: None,
                 duration_ms: 0,
-                image_url: None,
-                album_id: None,
-                artist_id: None,
-                artists: Vec::new(),
+                ..crate::fixtures::track("track")
             }],
             TrackListContext::generated("one", "One"),
         );
