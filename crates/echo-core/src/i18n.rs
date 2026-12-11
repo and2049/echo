@@ -1,80 +1,89 @@
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
-static TRANSLATIONS: OnceLock<HashMap<&'static str, serde_json::Value>> = OnceLock::new();
+/// Every node of a locale by dotted key. `None` marks a node that is not a string (a section,
+/// say), which resolves to the key itself rather than falling back to English.
+type Strings = HashMap<String, Option<String>>;
 
-pub fn init() {
-    let mut map = HashMap::new();
+static EN: LazyLock<Strings> = LazyLock::new(|| flatten(include_str!("../../../locales/en.json")));
+static ZH: LazyLock<Strings> =
+    LazyLock::new(|| flatten(include_str!("../../../locales/zh-CN.json")));
 
-    let en: serde_json::Value =
-        serde_json::from_str(include_str!("../../../locales/en.json")).unwrap();
-    let zh: serde_json::Value =
-        serde_json::from_str(include_str!("../../../locales/zh-CN.json")).unwrap();
-
-    map.insert("en", en);
-    map.insert("zh", zh.clone());
-    map.insert("zh-CN", zh);
-
-    let _ = TRANSLATIONS.set(map);
-}
-
-pub fn t(key: &str, lang: &str) -> String {
-    let map = TRANSLATIONS.get().expect("Translations not initialized");
-
-    let locale_data = map.get(lang).unwrap_or_else(|| map.get("en").unwrap());
-
-    let parts: Vec<&str> = key.split('.').collect();
-    let mut current = locale_data;
-
-    for part in parts {
-        if let Some(next) = current.get(part) {
-            current = next;
-        } else {
-            // Fallback to English if key is missing in current language
-            if lang != "en" {
-                return t(key, "en");
+fn flatten(json: &str) -> Strings {
+    fn walk(prefix: &str, node: &serde_json::Map<String, serde_json::Value>, out: &mut Strings) {
+        for (name, value) in node {
+            let key = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}.{name}")
+            };
+            if let serde_json::Value::Object(children) = value {
+                walk(&key, children, out);
             }
-            return key.to_string();
+            out.insert(key, value.as_str().map(str::to_owned));
         }
     }
+    let root: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json).unwrap();
+    let mut out = Strings::new();
+    walk("", &root, &mut out);
+    out
+}
 
-    if let Some(s) = current.as_str() {
-        s.to_string()
-    } else {
-        key.to_string()
+/// Parses the bundled locales up front; [`t`] would otherwise do so on first use.
+pub fn init() {
+    LazyLock::force(&EN);
+    LazyLock::force(&ZH);
+}
+
+/// Looks `key` up in `lang`, falling back to English and then to the key itself. Unknown
+/// languages read English.
+pub fn t(key: &str, lang: &str) -> String {
+    let strings: &Strings = match lang {
+        "zh" | "zh-CN" => &ZH,
+        _ => &EN,
+    };
+    match strings.get(key) {
+        Some(Some(text)) => text.clone(),
+        None if !std::ptr::eq(strings, &*EN) => t(key, "en"),
+        _ => key.to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
-    fn setup_uri_keys_present_in_all_locales() {
-        init();
-        let map = TRANSLATIONS.get().unwrap();
-        for lang in ["en", "zh-CN"] {
-            let setup = &map[lang]["desktop"]["setup"];
-            for key in ["step2", "copy", "copied"] {
-                assert!(setup[key].is_string(), "{lang} missing desktop.setup.{key}");
-            }
-        }
+    fn every_locale_has_the_same_keys() {
+        let en: BTreeSet<_> = EN.keys().collect();
+        let zh: BTreeSet<_> = ZH.keys().collect();
+        assert!(
+            en.is_subset(&zh),
+            "missing from zh-CN: {:?}",
+            en.difference(&zh)
+        );
+        assert!(
+            zh.is_subset(&en),
+            "missing from en: {:?}",
+            zh.difference(&en)
+        );
     }
 
     #[test]
-    fn tray_keys_present_in_all_locales() {
-        init();
-        let map = TRANSLATIONS.get().unwrap();
-        for lang in ["en", "zh-CN"] {
-            let desktop = &map[lang]["desktop"];
-            assert!(
-                desktop["settings"]["tray"].is_string(),
-                "{lang} missing desktop.settings.tray"
-            );
-            assert!(
-                desktop["tray"]["show"].is_string(),
-                "{lang} missing desktop.tray.show"
-            );
-        }
+    fn lookups_fall_back_to_english_then_to_the_key() {
+        assert_eq!(
+            t("desktop.tray.show", "en"),
+            EN["desktop.tray.show"].clone().unwrap()
+        );
+        assert_eq!(
+            t("desktop.tray.show", "zh"),
+            t("desktop.tray.show", "zh-CN")
+        );
+        assert_ne!(t("desktop.tray.show", "zh"), t("desktop.tray.show", "en"));
+        assert_eq!(t("desktop.tray.show", "fr"), t("desktop.tray.show", "en"));
+        assert_eq!(t("desktop.no.such.key", "zh"), "desktop.no.such.key");
+        assert_eq!(t("desktop.tray", "zh"), "desktop.tray");
+        assert_eq!(t("", "en"), "");
     }
 }

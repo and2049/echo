@@ -129,7 +129,7 @@ install_linux() {
     mkdir -p "$TMP_DIR/unpacked"
     tar -xzf "$TMP_DIR/$archive" -C "$TMP_DIR/unpacked"
     [ -f "$TMP_DIR/unpacked/echo-desktop" ] || err "release archive is missing the echo-desktop binary."
-    # The archive still carries a stub of the retired terminal client for older updaters.
+    # Older release archives carry a stub of the retired terminal client.
     rm -f "$TMP_DIR/unpacked/spotify"
 
     # Replaced wholesale rather than merged, so a release that drops a theme actually drops it.

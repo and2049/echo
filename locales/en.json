@@ -1,11 +1,9 @@
 {
   "ui": {
-    "library": "Library",
     "discography_all": "All",
     "discography_albums": "Albums",
     "discography_singles": "Singles & EPs",
     "discography_appears_on": "Appears On",
-    "search": "Search",
     "queue": "Queue",
     "queue_next_in": "Next in queue",
     "queue_next_from": "Next from: {}",
@@ -17,27 +15,14 @@
     "album": "Album",
     "local": "Local",
     "duration": "Duration",
-    "on": "On",
     "off": "Off"
-  },
-  "help": {
-    "press_help": "Press '?' for help",
-    "no_results": "No results found"
   },
   "messages": {
     "playlist_updated": "Playlist updated",
     "followed_playlist": "Saved playlist to Your Library",
-    "fetching": "Fetching...",
-    "fetching_album": "Fetching album...",
-    "fetching_playlist": "Fetching playlist...",
     "saved_to_library": "Saved '{}' to library",
-    "removed_from_library": "Removed '{}' from library",
     "created_playlist": "Created playlist '{}'",
-    "deleted_playlists": "Deleted {} playlists",
     "unfollowed_playlist": "Unfollowed playlist",
-    "renamed_playlist": "Renamed to '{}'",
-    "added_to_playlist": "Added {} tracks to '{}'",
-    "removed_from_playlist": "Removed {} tracks from '{}'",
     "added_to_queue": "Added {} items to queue",
     "queue_cleared": "Queue cleared",
     "history_cleared": "Play history cleared",
@@ -45,16 +30,11 @@
     "added_to_liked": "Added to Liked Songs",
     "reorder_requires_original": "Reordering needs original sort order (:sort original)",
     "sleep_timer_expired": "Sleep timer — playback paused",
-    "unknown_theme": "Unknown theme: {}",
     "unknown_language": "Unknown language: {}",
     "language_set": "Language set to {}"
   },
   "prompts": {
-    "search": "Search: ",
-    "create_playlist": "New Playlist Name: ",
-    "rename_playlist": "Rename Playlist: ",
-    "theme": "Theme: ",
-    "lang": "Lang: "
+    "search": "Search: "
   },
   "actions": {
     "go_to_album": "Go to Album",
@@ -73,7 +53,6 @@
     "private": "Private",
     "save": "Save",
     "cancel": "Cancel",
-    "more": "More",
     "copy_link": "Copy link",
     "link_copied": "Spotify link copied",
     "add_to_queue": "Add to queue",
@@ -140,15 +119,12 @@
     "queue_empty": "The queue is empty",
     "recent_empty": "Nothing played yet",
     "drag_songs": "{} songs",
-    "no_results_tab": "No results on this tab",
     "no_lyrics": "No lyrics for this track",
     "instrumental": "Instrumental",
     "no_lyrics_found": "No lyrics found.",
-    "lyrics_title": "Lyrics — {}",
     "lyrics_panel": "Lyrics",
     "now_playing": "Now playing",
     "playing_on": "Playing on {}",
-    "close_panel": "Close panel",
     "theme": "Theme",
     "no_themes": "No themes found",
     "theme_mode": {

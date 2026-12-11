@@ -1,11 +1,9 @@
 {
   "ui": {
-    "library": "资料库",
     "discography_all": "全部",
     "discography_albums": "专辑",
     "discography_singles": "单曲与EP",
     "discography_appears_on": "参与作品",
-    "search": "搜索",
     "queue": "播放队列",
     "queue_next_in": "队列中的歌曲",
     "queue_next_from": "接下来播放：{}",
@@ -17,27 +15,14 @@
     "album": "专辑",
     "local": "本地",
     "duration": "时长",
-    "on": "开",
     "off": "关"
-  },
-  "help": {
-    "press_help": "按 '?' 查看帮助",
-    "no_results": "未找到结果"
   },
   "messages": {
     "playlist_updated": "歌单已更新",
     "followed_playlist": "已将歌单收藏到音乐库",
-    "fetching": "加载中...",
-    "fetching_album": "正在加载专辑...",
-    "fetching_playlist": "正在加载播放列表...",
     "saved_to_library": "已将 '{}' 保存到资料库",
-    "removed_from_library": "已将 '{}' 从资料库中移除",
     "created_playlist": "已创建播放列表 '{}'",
-    "deleted_playlists": "已删除 {} 个播放列表",
     "unfollowed_playlist": "已取消关注播放列表",
-    "renamed_playlist": "已重命名为 '{}'",
-    "added_to_playlist": "已将 {} 首歌曲添加到 '{}'",
-    "removed_from_playlist": "已将 {} 首歌曲从 '{}' 中移除",
     "added_to_queue": "已将 {} 首歌曲添加到播放队列",
     "queue_cleared": "已清空播放队列",
     "history_cleared": "已清除播放历史",
@@ -45,16 +30,11 @@
     "added_to_liked": "已添加到喜欢的歌曲",
     "reorder_requires_original": "排序模式下无法调整顺序（:sort original）",
     "sleep_timer_expired": "睡眠定时器 — 播放已暂停",
-    "unknown_theme": "未知主题: {}",
     "unknown_language": "未知语言: {}",
     "language_set": "语言已设置为 {}"
   },
   "prompts": {
-    "search": "搜索: ",
-    "create_playlist": "新播放列表名称: ",
-    "rename_playlist": "重命名播放列表: ",
-    "theme": "主题: ",
-    "lang": "语言: "
+    "search": "搜索: "
   },
   "actions": {
     "go_to_album": "转到专辑",
@@ -73,7 +53,6 @@
     "private": "私密",
     "save": "保存",
     "cancel": "取消",
-    "more": "更多",
     "copy_link": "复制链接",
     "link_copied": "已复制 Spotify 链接",
     "add_to_queue": "添加到播放队列",
@@ -140,15 +119,12 @@
     "queue_empty": "播放队列为空",
     "recent_empty": "还没有播放记录",
     "drag_songs": "{} 首歌曲",
-    "no_results_tab": "此标签页没有结果",
     "no_lyrics": "这首歌没有歌词",
     "instrumental": "纯音乐",
     "no_lyrics_found": "未找到歌词。",
-    "lyrics_title": "歌词 — {}",
     "lyrics_panel": "歌词",
     "now_playing": "正在播放",
     "playing_on": "正在 {} 上播放",
-    "close_panel": "关闭面板",
     "theme": "主题",
     "no_themes": "未找到主题",
     "theme_mode": {

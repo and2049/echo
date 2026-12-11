@@ -8,10 +8,6 @@
 //! Themes are loaded from `<exe dir>/themes` (see [`crate::config`]), so an archive of the bare
 //! binary would leave a release's theme changes behind. The archives carry `themes/` too and the
 //! directory is swapped along with the binary.
-//!
-//! Installs from v0.6.7 and earlier also hold the retired `spotify` terminal client. Their
-//! updaters insist on replacing it, so the archive still carries a stub under that name
-//! (`crates/spotify-stub`); [`remove_retired`] deletes it once a newer desktop app starts.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -212,15 +208,6 @@ pub async fn latest_release() -> Result<Release, UpdateError> {
     .await
 }
 
-/// Fetch a specific tag rather than whichever release is latest.
-pub async fn release_for(version: &str) -> Result<Release, UpdateError> {
-    let tag = format!("v{}", version.trim_start_matches('v'));
-    fetch_release(format!(
-        "https://api.github.com/repos/{REPO}/releases/tags/{tag}"
-    ))
-    .await
-}
-
 // --- Working out what is installed ----------------------------------------
 
 /// The `<os>-<arch>` fragment in archive names, or `None` on a platform CI does not build.
@@ -250,8 +237,8 @@ fn require_target() -> Result<&'static str, UpdateError> {
 pub struct Plan {
     /// Directory replacements are staged in and renamed into.
     pub dir: PathBuf,
-    /// Absolute paths of binaries to replace. File names double as archive member names.
-    pub targets: Vec<PathBuf>,
+    /// Absolute path of the binary to replace. Its file name doubles as the archive member name.
+    pub binary: PathBuf,
     /// Theme directory to replace wholesale, when this install has one next to the binaries.
     pub themes: Option<PathBuf>,
 }
@@ -281,11 +268,10 @@ fn resolve(exe: &Path, exists: impl Fn(&Path) -> bool) -> Result<Plan, UpdateErr
 
     // Extracting `echo-desktop` over a directory that never had it would leave a stray copy
     // outside whatever the user's launcher points at.
-    let desktop = dir.join(bin_name("echo-desktop"));
-    if !exists(&desktop) {
+    let binary = dir.join(bin_name("echo-desktop"));
+    if !exists(&binary) {
         return Err(UpdateError::UnknownInstall(dir));
     }
-    let targets = vec![desktop];
 
     // Mirrors `config::app_theme_dirs`: themes sit beside the binary, except in a macOS
     // bundle where they live in Contents/Resources.
@@ -301,7 +287,7 @@ fn resolve(exe: &Path, exists: impl Fn(&Path) -> bool) -> Result<Plan, UpdateErr
 
     Ok(Plan {
         dir,
-        targets,
+        binary,
         themes,
     })
 }
@@ -355,64 +341,7 @@ pub fn sweep_backups() {
     let Some(dir) = exe.parent() else {
         return;
     };
-    for stem in std::iter::once("echo-desktop").chain(RETIRED) {
-        let mut name = std::ffi::OsString::from(bin_name(stem));
-        name.push(".old");
-        let _ = std::fs::remove_file(dir.join(name));
-    }
-}
-
-/// Binaries older installs carry that echo no longer ships.
-const RETIRED: [&str; 1] = ["spotify"];
-
-/// Delete retired binaries from this install, along with the `~/.local/bin` links install.sh
-/// made for them. Called at startup; anything still in use (a `spotify.exe` running in a
-/// terminal on Windows) is left for the next launch.
-pub fn remove_retired() {
-    // A working tree's target/ is not an install, and cargo builds the stub there too.
-    if is_dev_build() {
-        return;
-    }
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let Some(dir) = exe.parent() else {
-        return;
-    };
-    let bin_home = dirs::home_dir().map(|home| home.join(".local").join("bin"));
-    if remove_retired_from(dir, bin_home.as_deref()) {
-        // Removing a file from Contents/MacOS breaks a bundle seal just like swapping one.
-        resign_if_bundled(dir, &[]);
-    }
-}
-
-/// Returns whether any retired binary was actually deleted.
-fn remove_retired_from(dir: &Path, bin_home: Option<&Path>) -> bool {
-    let mut removed = false;
-    for stem in RETIRED {
-        let binary = dir.join(bin_name(stem));
-        // Links first: once the binary is gone there is nothing left to match them against.
-        if let Some(link) = bin_home.map(|bin| bin.join(stem))
-            && links_to(&link, &binary)
-        {
-            let _ = std::fs::remove_file(&link);
-        }
-        removed |= std::fs::remove_file(&binary).is_ok();
-    }
-    removed
-}
-
-/// Whether `link` is a symlink resolving to `target`. A same-named file that is not ours, or a
-/// link pointing anywhere else, is left alone.
-fn links_to(link: &Path, target: &Path) -> bool {
-    let is_link = std::fs::symlink_metadata(link).is_ok_and(|meta| meta.file_type().is_symlink());
-    if !is_link {
-        return false;
-    }
-    match (std::fs::canonicalize(link), std::fs::canonicalize(target)) {
-        (Ok(resolved), Ok(target)) => resolved == target,
-        _ => false,
-    }
+    let _ = std::fs::remove_file(backup_path(&dir.join(bin_name("echo-desktop"))));
 }
 
 // --- Checking -------------------------------------------------------------
@@ -525,7 +454,7 @@ async fn fetch(asset: &Asset, on_progress: &mut impl FnMut(u8)) -> Result<Vec<u8
     Ok(bytes)
 }
 
-/// Unpack the members this plan needs out of a `.tar.gz`.
+/// Unpack the binary and themes this plan needs out of a `.tar.gz`.
 ///
 /// Archive paths are untrusted: anything absolute, containing `..`, or outside the expected
 /// members is skipped, so a crafted archive cannot write outside the staging directory.
@@ -534,11 +463,7 @@ fn unpack(
     staging: &Path,
     plan: &Plan,
 ) -> Result<Vec<(PathBuf, PathBuf)>, UpdateError> {
-    let wanted: Vec<(std::ffi::OsString, &PathBuf)> = plan
-        .targets
-        .iter()
-        .filter_map(|target| target.file_name().map(|name| (name.to_os_string(), target)))
-        .collect();
+    let binary_name = plan.binary.file_name().unwrap_or_default();
 
     let mut decoder = flate2::read::GzDecoder::new(archive);
     {
@@ -552,8 +477,7 @@ fn unpack(
             let first = relative.components().next();
             let keep = match first {
                 Some(Component::Normal(name)) => {
-                    wanted.iter().any(|(wanted, _)| wanted == name)
-                        || (plan.themes.is_some() && name == "themes")
+                    name == binary_name || (plan.themes.is_some() && name == "themes")
                 }
                 _ => false,
             };
@@ -574,19 +498,16 @@ fn unpack(
     std::io::copy(&mut decoder, &mut std::io::sink()).map_err(|_| UpdateError::CorruptDownload)?;
 
     // Validate everything before the caller is allowed to swap anything in.
-    let mut moves = Vec::new();
-    for (name, target) in &wanted {
-        let staged = staging.join(name);
-        let usable = std::fs::metadata(&staged).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
-        if !usable {
-            return Err(UpdateError::Io(format!(
-                "release archive is missing {}",
-                name.to_string_lossy()
-            )));
-        }
-        set_executable(&staged);
-        moves.push((staged, (*target).clone()));
+    let staged = staging.join(binary_name);
+    let usable = std::fs::metadata(&staged).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+    if !usable {
+        return Err(UpdateError::Io(format!(
+            "release archive is missing {}",
+            binary_name.to_string_lossy()
+        )));
     }
+    set_executable(&staged);
+    let mut moves = vec![(staged, plan.binary.clone())];
     if let Some(themes) = &plan.themes {
         let staged = staging.join("themes");
         if staged.is_dir() {
@@ -883,7 +804,7 @@ mod tests {
     fn the_asset_is_the_combined_archive_for_this_platform() {
         let plan = Plan {
             dir: PathBuf::from("/opt/echo"),
-            targets: Vec::new(),
+            binary: PathBuf::from("/opt/echo/echo-desktop"),
             themes: None,
         };
         if let Some(target) = platform_target() {
@@ -927,81 +848,24 @@ mod tests {
         move |path: &Path| owned.iter().any(|known| known == path)
     }
 
+    const INSTALL_DIR: &str = if cfg!(windows) {
+        "C:/echo"
+    } else {
+        "/opt/echo"
+    };
+
     #[test]
     fn the_desktop_binary_and_themes_are_replaced() {
-        let dir = if cfg!(windows) {
-            "C:/echo"
-        } else {
-            "/opt/echo"
-        };
-        let exe = format!("{dir}/{}", bin_name("echo-desktop"));
-        let themes = format!("{dir}/themes");
+        let exe = format!("{INSTALL_DIR}/{}", bin_name("echo-desktop"));
+        let themes = format!("{INSTALL_DIR}/themes");
         let plan = resolve(Path::new(&exe), present(&[&exe, &themes])).unwrap();
-        assert_eq!(plan.targets, vec![PathBuf::from(&exe)]);
+        assert_eq!(plan.binary, PathBuf::from(&exe));
         assert_eq!(plan.themes, Some(PathBuf::from(themes)));
     }
 
     #[test]
-    fn a_leftover_terminal_client_is_not_an_upgrade_target() {
-        // Replacing it would pull the stub back in on every upgrade; `remove_retired` deletes it.
-        let dir = if cfg!(windows) {
-            "C:/echo"
-        } else {
-            "/opt/echo"
-        };
-        let exe = format!("{dir}/{}", bin_name("echo-desktop"));
-        let spotify = format!("{dir}/{}", bin_name("spotify"));
-        let plan = resolve(Path::new(&exe), present(&[&exe, &spotify])).unwrap();
-        assert_eq!(plan.targets, vec![PathBuf::from(&exe)]);
-    }
-
-    #[test]
-    fn retired_binaries_are_deleted_on_their_own() {
-        let dir = scratch_dir("retired");
-        std::fs::write(dir.join(bin_name("spotify")), b"stub").unwrap();
-        std::fs::write(dir.join(bin_name("echo-desktop")), b"app").unwrap();
-
-        assert!(remove_retired_from(&dir, None));
-        assert!(!dir.join(bin_name("spotify")).exists());
-        assert!(dir.join(bin_name("echo-desktop")).exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn only_links_into_the_install_are_removed() {
-        let root = scratch_dir("retired-links");
-        let install = root.join("install");
-        let ours = root.join("bin-ours");
-        let theirs = root.join("bin-theirs");
-        for dir in [&install, &ours, &theirs] {
-            std::fs::create_dir(dir).unwrap();
-        }
-        std::fs::write(install.join("spotify"), b"stub").unwrap();
-        let elsewhere = root.join("some-other-spotify");
-        std::fs::write(&elsewhere, b"not ours").unwrap();
-        std::os::unix::fs::symlink(install.join("spotify"), ours.join("spotify")).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, theirs.join("spotify")).unwrap();
-
-        remove_retired_from(&install, Some(&ours));
-        assert!(std::fs::symlink_metadata(ours.join("spotify")).is_err());
-        assert!(!install.join("spotify").exists());
-
-        std::fs::write(install.join("spotify"), b"stub").unwrap();
-        remove_retired_from(&install, Some(&theirs));
-        assert!(std::fs::symlink_metadata(theirs.join("spotify")).is_ok());
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn an_install_without_the_desktop_binary_is_not_upgradeable() {
-        let dir = if cfg!(windows) {
-            "C:/echo"
-        } else {
-            "/opt/echo"
-        };
-        let exe = format!("{dir}/something-else");
+        let exe = format!("{INSTALL_DIR}/something-else");
         let error = resolve(Path::new(&exe), present(&[])).unwrap_err();
         assert!(matches!(error, UpdateError::UnknownInstall(_)));
     }
@@ -1041,60 +905,93 @@ mod tests {
         dir
     }
 
+    /// A scratch install holding an old `echo-desktop` (and old themes when asked for), the plan
+    /// resolved against it, and an empty staging directory. Removed again on drop.
+    struct Install {
+        dir: PathBuf,
+        binary: PathBuf,
+        plan: Plan,
+        staging: PathBuf,
+    }
+
+    impl Install {
+        fn new(tag: &str, with_themes: bool) -> Self {
+            let dir = scratch_dir(tag);
+            let binary = dir.join(bin_name("echo-desktop"));
+            std::fs::write(&binary, b"old binary").unwrap();
+            if with_themes {
+                std::fs::create_dir(dir.join("themes")).unwrap();
+                std::fs::write(dir.join("themes").join("echo.toml"), b"old theme").unwrap();
+            }
+            let plan = resolve(&binary, |path| path.exists()).unwrap();
+            let staging = dir.join(".echo-update-test");
+            std::fs::create_dir(&staging).unwrap();
+            Self {
+                dir,
+                binary,
+                plan,
+                staging,
+            }
+        }
+
+        fn unpack(&self, archive: &[u8]) -> Result<Vec<(PathBuf, PathBuf)>, UpdateError> {
+            unpack(archive, &self.staging, &self.plan)
+        }
+
+        fn apply(&self, moves: Vec<(PathBuf, PathBuf)>) -> String {
+            apply(Staged {
+                staging: self.staging.clone(),
+                moves,
+                dir: self.dir.clone(),
+                version: "9.9.9".into(),
+            })
+            .unwrap()
+        }
+
+        fn read(&self, relative: &str) -> Vec<u8> {
+            std::fs::read(self.dir.join(relative)).unwrap()
+        }
+    }
+
+    impl Drop for Install {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
     /// The whole swap, end to end: unpack an archive and rename it over a live install.
     #[test]
     fn unpack_then_apply_replaces_binaries_and_themes() {
-        let dir = scratch_dir("roundtrip");
-        let binary = dir.join(bin_name("echo-desktop"));
-        std::fs::write(&binary, b"old binary").unwrap();
-        std::fs::create_dir(dir.join("themes")).unwrap();
-        std::fs::write(dir.join("themes").join("echo.toml"), b"old theme").unwrap();
-
+        let install = Install::new("roundtrip", true);
         let archive = build_archive(&[
             (bin_name("echo-desktop").as_str(), b"new binary"),
             ("themes/echo.toml", b"new theme"),
             ("themes/added.toml", b"added theme"),
         ]);
 
-        let plan = resolve(&binary, |path| path.exists()).unwrap();
-        assert_eq!(plan.themes, Some(dir.join("themes")));
+        assert_eq!(install.plan.themes, Some(install.dir.join("themes")));
 
-        let staging = dir.join(".echo-update-test");
-        std::fs::create_dir(&staging).unwrap();
-        let moves = unpack(&archive, &staging, &plan).unwrap();
+        let moves = install.unpack(&archive).unwrap();
         // Nothing installed may be touched until the archive has fully validated.
-        assert_eq!(std::fs::read(&binary).unwrap(), b"old binary");
+        assert_eq!(std::fs::read(&install.binary).unwrap(), b"old binary");
 
-        let staged = Staged {
-            staging: staging.clone(),
-            moves,
-            dir: dir.clone(),
-            version: "9.9.9".into(),
-        };
-        assert_eq!(apply(staged).unwrap(), "9.9.9");
+        assert_eq!(install.apply(moves), "9.9.9");
 
-        assert_eq!(std::fs::read(&binary).unwrap(), b"new binary");
-        assert_eq!(
-            std::fs::read(dir.join("themes").join("echo.toml")).unwrap(),
-            b"new theme"
-        );
+        assert_eq!(std::fs::read(&install.binary).unwrap(), b"new binary");
+        assert_eq!(install.read("themes/echo.toml"), b"new theme");
         // The theme directory is replaced wholesale, so new files in a release arrive too.
-        assert!(dir.join("themes").join("added.toml").exists());
-        assert!(!staging.exists(), "staging directory should be cleaned up");
-
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(install.dir.join("themes").join("added.toml").exists());
+        assert!(
+            !install.staging.exists(),
+            "staging directory should be cleaned up"
+        );
     }
 
     /// The publish workflow runs `tar -czf … -C pkg .`, which prefixes every member with `./`
     /// and emits a bare `./` entry of its own. Both must survive the path guard.
     #[test]
     fn archives_in_the_shape_ci_produces_unpack() {
-        let dir = scratch_dir("ci-shape");
-        let binary = dir.join(bin_name("echo-desktop"));
-        std::fs::write(&binary, b"old binary").unwrap();
-        std::fs::create_dir(dir.join("themes")).unwrap();
-        std::fs::write(dir.join("themes").join("echo.toml"), b"old theme").unwrap();
-
+        let install = Install::new("ci-shape", true);
         let archive = build_archive(&[
             ("./", b""),
             (
@@ -1104,65 +1001,34 @@ mod tests {
             ("./themes/echo.toml", b"new theme"),
         ]);
 
-        let plan = resolve(&binary, |path| path.exists()).unwrap();
-        let staging = dir.join(".echo-update-test");
-        std::fs::create_dir(&staging).unwrap();
-        let moves = unpack(&archive, &staging, &plan).unwrap();
-
-        let staged = Staged {
-            staging,
-            moves,
-            dir: dir.clone(),
-            version: "9.9.9".into(),
-        };
-        apply(staged).unwrap();
-        assert_eq!(std::fs::read(&binary).unwrap(), b"new binary");
-        assert_eq!(
-            std::fs::read(dir.join("themes").join("echo.toml")).unwrap(),
-            b"new theme"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
+        let moves = install.unpack(&archive).unwrap();
+        install.apply(moves);
+        assert_eq!(std::fs::read(&install.binary).unwrap(), b"new binary");
+        assert_eq!(install.read("themes/echo.toml"), b"new theme");
     }
 
     #[test]
     fn a_truncated_archive_is_rejected_rather_than_half_unpacked() {
-        let dir = scratch_dir("truncated");
-        let binary = dir.join(bin_name("echo-desktop"));
-        std::fs::write(&binary, b"old binary").unwrap();
-
+        let install = Install::new("truncated", false);
         let archive = build_archive(&[(bin_name("echo-desktop").as_str(), b"new binary")]);
         // Losing the gzip trailer is exactly what a dropped connection looks like. `tar` alone
         // would not notice, because it stops at the end-of-archive marker.
         let truncated = &archive[..archive.len() - 8];
 
-        let plan = resolve(&binary, |path| path.exists()).unwrap();
-        let staging = dir.join(".echo-update-test");
-        std::fs::create_dir(&staging).unwrap();
         assert!(matches!(
-            unpack(truncated, &staging, &plan),
+            install.unpack(truncated),
             Err(UpdateError::CorruptDownload)
         ));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_archive_missing_a_wanted_binary_is_rejected() {
-        let dir = scratch_dir("missing");
-        let binary = dir.join(bin_name("echo-desktop"));
-        std::fs::write(&binary, b"old binary").unwrap();
-
+        let install = Install::new("missing", false);
         let archive = build_archive(&[("themes/echo.toml", b"only themes")]);
-        let plan = resolve(&binary, |path| path.exists()).unwrap();
-        let staging = dir.join(".echo-update-test");
-        std::fs::create_dir(&staging).unwrap();
 
-        let error = unpack(&archive, &staging, &plan).unwrap_err();
+        let error = install.unpack(&archive).unwrap_err();
         assert!(matches!(error, UpdateError::Io(_)), "got {error:?}");
-        assert_eq!(std::fs::read(&binary).unwrap(), b"old binary");
-
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(std::fs::read(&install.binary).unwrap(), b"old binary");
     }
 
     /// Serve one canned HTTP response and return the URL to hit. `declared_len` is what the

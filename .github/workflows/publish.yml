@@ -99,8 +99,7 @@ jobs:
         # new packager release should be adopted deliberately, not picked up by surprise.
         run: cargo install cargo-packager --locked --version 0.11.8
 
-      # The MSI also puts its install dir on PATH. The stub is built for the upgrade archive
-      # only; the installers never carry it.
+      # The MSI also puts its install dir on PATH.
       - name: Build and Package
         shell: bash
         env:
@@ -111,7 +110,7 @@ jobs:
           if [ -n "${{ matrix.formats }}" ]; then
             cargo packager --release -p echo-desktop --formats ${{ matrix.formats }}
           fi
-          cargo build --release -p echo-desktop -p spotify-stub
+          cargo build --release -p echo-desktop
 
       # A gpui_platform missing its wayland/x11 features still compiles — it just yields a
       # desktop binary that panics instead of opening a window, which no build step notices.
@@ -125,9 +124,6 @@ jobs:
       # install.sh lays down on Linux. It carries themes/ because themes are loaded from the
       # install directory — the binary alone would leave a release's theme changes behind —
       # and the hicolor icons install.sh files into the menu entry.
-      #
-      # `spotify` is the stub from crates/spotify-stub: updaters in v0.6.7 and earlier refuse
-      # an archive missing a binary they found installed. Drop it once those are gone.
       - name: Build upgrade archive
         shell: bash
         run: |
@@ -136,9 +132,7 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then SUFFIX=".exe"; fi
 
           rm -rf pkg && mkdir -p pkg/icons
-          for binary in echo-desktop spotify; do
-            cp "target/release/${binary}${SUFFIX}" pkg/
-          done
+          cp "target/release/echo-desktop${SUFFIX}" pkg/
           cp -r themes pkg/themes
           for icon in 32x32.png 64x64.png 128x128.png "128x128@2x.png"; do
             cp "icons/$icon" pkg/icons/

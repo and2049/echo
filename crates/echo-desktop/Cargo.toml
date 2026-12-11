@@ -79,7 +79,7 @@ binaries = [{ path = "echo-desktop", main = true }]
 before-packaging-command = "cargo build --release -p echo-desktop"
 
 [package.metadata.packager.wix]
-# Appends the install dir to the machine PATH (and removes it on uninstall) so `spotify`
+# Appends the install dir to the user PATH (and removes it on uninstall) so `echo-desktop`
 # works from any shell. The stock template's "PATH Environment Variable" feature only
 # installs the exes — it contains no Environment element — hence this fragment.
 # The template is the vendored stock 0.11.8 main.wxs with shortcut-icon/AUMID deltas

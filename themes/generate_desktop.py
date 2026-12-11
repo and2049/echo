@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the `[desktop]` derived-color table in every bundled theme.
+"""Recompute the derived colors of the theme files named on the command line.
 
 The desktop app paints a set of washes, borders and hover tints that used to be runtime
 transparency effects (`color.opacity(a)` over a background). They are now concrete colors:
@@ -8,12 +8,13 @@ the base slots with the exact math the app uses as a fallback (`echo-desktop/src
 `DesktopPalette::resolve` — plain sRGB-channel interpolation, verified against on-screen
 pixels).
 
-Run it after changing any base color in a theme:
+Run it on a theme after changing one of its base colors:
 
-    python themes/generate_desktop.py
+    python themes/generate_desktop.py themes/nimbus.toml
 
-It rewrites every `themes/*.toml` in place, preserving the base values and refreshing the
-whole `[desktop]` table plus the per-key comments.
+It rewrites each named file in place, preserving the base values and replacing every derived
+color and the per-key comments. Several bundled themes have derived colors tuned by hand, which
+this overwrites, so there is no form that regenerates all of them at once.
 """
 
 import re
@@ -136,8 +137,8 @@ def regenerate(path):
     # Derived values are concrete — the app does no runtime transparency; deleting a
     # derived key makes the app fall back to the formula named in its comment.
     lines = [
-        "# Derived colors below the base nine are generated — after changing a base",
-        "# color, refresh them with: python themes/generate_desktop.py",
+        "# The colors below the base nine are derived from them and may be hand-tuned. To recompute",
+        "# them, replacing any tuning: python themes/generate_desktop.py themes/<name>.toml",
         "",
     ]
     # Not a color: which appearance the theme belongs to. Carried over untouched.
@@ -160,11 +161,10 @@ def regenerate(path):
 
 
 def main():
-    here = Path(__file__).parent
-    # Name theme files to regenerate just those: python themes/generate_desktop.py themes/nimbus.toml
-    paths = [Path(arg) for arg in sys.argv[1:]] or sorted(here.glob("themes.bak/*.toml"))
-    for path in paths:
-        regenerate(path)
+    if len(sys.argv) < 2:
+        sys.exit("usage: python themes/generate_desktop.py themes/<name>.toml ...")
+    for arg in sys.argv[1:]:
+        regenerate(Path(arg))
 
 
 if __name__ == "__main__":

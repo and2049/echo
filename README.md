@@ -87,7 +87,7 @@ OpenGL, so `libvulkan1` plus your GPU's driver is worth having but is not requir
 
 After the first install, echo updates itself — no reinstall, no administrator rights. New releases install automatically in the background; turn this off in Settings or with `:autoupdate off`, and check by hand from **Settings → Updates → Check for updates**. An update swaps the app and its bundled themes in place and asks you to restart.
 
-> Earlier releases also shipped a `spotify` terminal client. It has been removed; updating from one of those releases deletes it along with its `~/.local/bin` link.
+> Earlier releases also shipped a `spotify` terminal client. It has been removed, and v0.6.7 and earlier can no longer update themselves: run the install command above once, which also deletes the old client along with its `~/.local/bin` link.
 
 ### Build from Source
 

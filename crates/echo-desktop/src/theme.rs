@@ -132,8 +132,8 @@ pub fn blend(color: Hsla, under: Hsla, alpha: f32) -> Hsla {
 /// text_muted-based, whatever the widget. Each slot has a formula (base theme slot, mix
 /// strength, underlay) used when the theme file doesn't spell the color out. A theme's `[desktop]`
 /// table overrides any slot by name; the bundled themes list every slot explicitly (values
-/// generated with `themes/generate_desktop.py`), so editing the file is the whole story for
-/// them.
+/// from `themes/generate_desktop.py`, some then tuned by hand), so editing the file is the whole
+/// story for them.
 ///
 /// Field order mirrors the `[desktop]` table order in the bundled theme files.
 #[derive(Clone, Copy)]

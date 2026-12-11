@@ -1,5 +1,5 @@
-# Derived colors below the base nine are generated — after changing a base
-# color, refresh them with: python themes/generate_desktop.py
+# The colors below the base nine are derived from them and may be hand-tuned. To recompute
+# them, replacing any tuning: python themes/generate_desktop.py themes/<name>.toml
 
 mode = "light" # Which appearance lists this theme: dark or light.
 

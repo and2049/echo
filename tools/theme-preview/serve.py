@@ -2,7 +2,7 @@
 """Live preview for echo desktop themes.
 
 Serves a static mock of the desktop window whose every color comes from a theme toml
-(9 base slots + the 14-key `[desktop]` table), resolved with the exact math the app
+(9 base slots + the 12 derived colors), resolved with the exact math the app
 uses — imported straight from `themes/generate_desktop.py`, so the sRGB blend, the
 named/indexed color handling and the formula fallbacks can never drift. Watches
 `themes/*.toml` and pushes changes to the page over Server-Sent Events: save a file

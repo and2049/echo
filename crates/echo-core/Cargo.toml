@@ -12,7 +12,6 @@ futures-util = { workspace = true }
 image = { workspace = true }
 librespot-connect = { workspace = true }
 librespot-core = { workspace = true }
-librespot-discovery = { workspace = true }
 librespot-oauth = { workspace = true }
 librespot-playback = { workspace = true }
 librespot-protocol = { workspace = true }
