@@ -8,8 +8,9 @@
 //! and weekly as a backstop for an add and a remove elsewhere that cancel out in the total.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::hash::Hasher;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -229,18 +230,16 @@ impl LikedSongs {
 
     /// A copy of the process-wide state. Only the first call reads the disk.
     pub fn load() -> Self {
-        cell()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        store().liked.clone()
     }
 
     /// Reads the process-wide state in place, for callers that need a little of a large list.
     pub fn inspect<R>(read: impl FnOnce(&Self) -> R) -> R {
-        read(&cell().lock().unwrap_or_else(PoisonError::into_inner))
+        read(&store().liked)
     }
 
-    /// Changes the process-wide state under its lock and writes it out.
+    /// Changes the process-wide state under its lock and, if that changed anything worth
+    /// keeping, writes it out before returning.
     pub fn update<R>(change: impl FnOnce(&mut Self) -> R) -> R {
         Self::update_and_persist(true, change)
     }
@@ -248,26 +247,86 @@ impl LikedSongs {
     /// Like [`Self::update`], but skips the write when `persist` is false. Walk pages use it
     /// between checkpoints.
     pub fn update_and_persist<R>(persist: bool, change: impl FnOnce(&mut Self) -> R) -> R {
-        let mut state = cell().lock().unwrap_or_else(PoisonError::into_inner);
-        let result = change(&mut state);
+        let mut store = store();
+        let result = change(&mut store.liked);
         if persist {
-            let _ = write(&state);
+            let _ = store.persist(&LikedSongs::path());
         }
         result
     }
+
+    /// Writes out whatever changed since the last write, such as walk pages taken between
+    /// checkpoints.
+    pub fn persist() {
+        let _ = store().persist(&LikedSongs::path());
+    }
 }
 
-fn cell() -> &'static Mutex<LikedSongs> {
-    static STATE: OnceLock<Mutex<LikedSongs>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(read()))
+struct Store {
+    liked: LikedSongs,
+    /// [`significant_hash`] of what the file holds.
+    on_disk: Option<u64>,
 }
 
-fn read() -> LikedSongs {
-    crate::config::read_json(&LikedSongs::path()).unwrap_or_default()
+impl Store {
+    fn open(path: &Path) -> Self {
+        let liked: Option<LikedSongs> = crate::config::read_json(path);
+        let on_disk = liked.as_ref().map(significant_hash);
+        Self {
+            liked: liked.unwrap_or_default(),
+            on_disk,
+        }
+    }
+
+    fn persist(&mut self, path: &Path) -> anyhow::Result<()> {
+        let hash = significant_hash(&self.liked);
+        if self.on_disk == Some(hash) {
+            return Ok(());
+        }
+        crate::config::write_atomically(path, &serde_json::to_vec(&self.liked)?)?;
+        self.on_disk = Some(hash);
+        Ok(())
+    }
 }
 
-fn write(state: &LikedSongs) -> anyhow::Result<()> {
-    crate::config::write_atomically(&LikedSongs::path(), &serde_json::to_vec(state)?)
+fn store() -> MutexGuard<'static, Store> {
+    static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
+    STORE
+        .get_or_init(|| Mutex::new(Store::open(&LikedSongs::path())))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A hash of everything in the file but `checked_at`. A head check that finds nothing new only
+/// moves that time, which is not worth rewriting a large file for: losing it costs one head
+/// check after a restart. It is still written along with any other change.
+fn significant_hash(liked: &LikedSongs) -> u64 {
+    let mut hasher = HashWriter(std::hash::DefaultHasher::new());
+    let LikedSongs {
+        tracks,
+        total,
+        walked_at,
+        checked_at: _,
+        head_stale,
+        needs_walk,
+        walk,
+    } = liked;
+    let without_check = (tracks, total, walked_at, head_stale, needs_walk, walk);
+    let _ = serde_json::to_writer(&mut hasher, &without_check);
+    hasher.0.finish()
+}
+
+struct HashWriter(std::hash::DefaultHasher);
+
+impl std::io::Write for HashWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.write(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -317,6 +376,104 @@ mod tests {
             .iter()
             .map(|track| track.id.clone())
             .collect()
+    }
+
+    struct OnDisk {
+        _dir: crate::config::test_files::TempDir,
+        path: PathBuf,
+    }
+
+    impl OnDisk {
+        fn with(liked: &LikedSongs) -> Self {
+            let dir = crate::config::test_files::TempDir::new("liked-songs");
+            let path = dir.0.join("liked_songs.json");
+            std::fs::write(&path, serde_json::to_vec(liked).unwrap()).unwrap();
+            Self { _dir: dir, path }
+        }
+
+        /// Replaces the file with a marker, so a later read shows whether it was rewritten.
+        fn mark(&self) {
+            std::fs::write(&self.path, "marker").unwrap();
+        }
+
+        fn rewritten(&self) -> bool {
+            std::fs::read(&self.path).unwrap() != b"marker"
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_until_something_worth_keeping_changes() {
+        let ids: Vec<u32> = (0..80).collect();
+        let disk = OnDisk::with(&walked(&ids));
+        let mut store = Store::open(&disk.path);
+        disk.mark();
+
+        store.persist(&disk.path).unwrap();
+        assert!(!disk.rewritten());
+        let outcome = store.liked.apply_head(page(&ids, 0), NOW + 10);
+        assert_eq!(outcome, HeadOutcome::Added(Vec::new()));
+        store.persist(&disk.path).unwrap();
+        assert!(!disk.rewritten());
+        store.liked.liked("t5");
+        store.persist(&disk.path).unwrap();
+        assert!(!disk.rewritten());
+
+        store.liked.liked("t1000");
+        store.persist(&disk.path).unwrap();
+        assert!(disk.rewritten());
+        let saved: LikedSongs = crate::config::read_json(&disk.path).unwrap();
+        assert!(saved.head_stale);
+        assert_eq!(saved.checked_at, Some(NOW + 10));
+    }
+
+    #[test]
+    fn an_unlike_and_new_rows_are_written() {
+        let ids: Vec<u32> = (0..80).collect();
+        let disk = OnDisk::with(&walked(&ids));
+        let mut store = Store::open(&disk.path);
+        disk.mark();
+        assert!(store.liked.unliked("t3"));
+        store.persist(&disk.path).unwrap();
+        assert!(disk.rewritten());
+        let saved: LikedSongs = crate::config::read_json(&disk.path).unwrap();
+        assert_eq!(saved.tracks.len(), 79);
+
+        disk.mark();
+        let newer: Vec<u32> = [1000]
+            .into_iter()
+            .chain((0..80).filter(|&n| n != 3))
+            .collect();
+        store.liked.apply_head(page(&newer, 0), NOW + 10);
+        store.persist(&disk.path).unwrap();
+        assert!(disk.rewritten());
+    }
+
+    #[test]
+    fn walk_pages_taken_between_checkpoints_are_written_by_persist() {
+        let disk = OnDisk::with(&LikedSongs::default());
+        let mut store = Store::open(&disk.path);
+        let ids: Vec<u32> = (0..120).collect();
+        store.liked.apply_walk_page(page(&ids, 0), NOW);
+        store.persist(&disk.path).unwrap();
+        let saved: LikedSongs = crate::config::read_json(&disk.path).unwrap();
+        assert_eq!(saved.next(NOW, false), Next::Walk { offset: 50 });
+    }
+
+    #[test]
+    fn a_liked_songs_file_from_the_current_release_loads() {
+        let dir = crate::config::test_files::TempDir::new("liked-songs-release");
+        let path = dir.0.join("liked_songs.json");
+        std::fs::write(
+            &path,
+            r#"{"tracks":[{"id":"t1","name":"Song","artist":"Artist","album":"Album",
+            "duration_ms":1000}],"total":2,"walked_at":5,"checked_at":6,"head_stale":false,
+            "needs_walk":false,"walk":null}"#,
+        )
+        .unwrap();
+        let store = Store::open(&path);
+        assert_eq!(store.liked.tracks[0].id, "t1");
+        assert_eq!(store.liked.total, Some(2));
+        assert_eq!(store.liked.checked_at, Some(6));
     }
 
     #[test]

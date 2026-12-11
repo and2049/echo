@@ -228,7 +228,7 @@ fn write_embedded_artwork(
     let dir = AppConfig::local_artwork_dir();
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{safe_track_id}.{ext}"));
-    fs::write(&path, picture.data())?;
+    crate::config::write_atomically(&path, picture.data())?;
     Ok(Some(path))
 }
 

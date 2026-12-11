@@ -66,17 +66,18 @@ pub fn spawn_header_image_processing(url: String, tx: mpsc::Sender<WorkerEvent>,
 pub fn spawn_thumbnail_processing(url: String, tier: ThumbTier, tx: mpsc::Sender<WorkerEvent>) {
     tokio::spawn(async move {
         let cache_path = crate::thumbnails::disk_path(&url);
-        let bytes = match tokio::fs::read(&cache_path).await {
-            Ok(bytes) => Some(bytes),
+        let (bytes, from_disk) = match tokio::fs::read(&cache_path).await {
+            Ok(bytes) => (Some(bytes), true),
             Err(_) => {
                 let bytes = load_image_bytes(&url).await;
-                if let Some(bytes) = &bytes {
-                    if let Some(dir) = cache_path.parent() {
-                        let _ = tokio::fs::create_dir_all(dir).await;
-                    }
-                    let _ = tokio::fs::write(&cache_path, bytes).await;
+                if let Some(bytes) = bytes.clone() {
+                    let path = cache_path.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::config::write_atomically(&path, &bytes)
+                    })
+                    .await;
                 }
-                bytes
+                (bytes, false)
             }
         };
 
@@ -85,6 +86,9 @@ pub fn spawn_thumbnail_processing(url: String, tier: ThumbTier, tx: mpsc::Sender
             Some(bytes) => decode(bytes, 0, tier.edge()).await.map(Arc::new),
             None => None,
         };
+        if from_disk && artwork.is_none() {
+            let _ = tokio::fs::remove_file(&cache_path).await;
+        }
 
         // Always report back, even on failure, so Loading entries resolve.
         let _ = tx

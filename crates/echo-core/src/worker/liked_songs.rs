@@ -152,7 +152,7 @@ async fn sync(
 }
 
 fn checkpoint() {
-    LikedSongs::update(|_| ());
+    LikedSongs::persist();
 }
 
 pub async fn publish_list(tx: &mpsc::Sender<WorkerEvent>) {

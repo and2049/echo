@@ -1071,15 +1071,13 @@ impl AppState {
     }
 
     pub fn save_library_config(&self) {
-        let mut config = crate::config::AppConfig::load();
-        config.library = self.ui.library_config.clone();
-        let _ = config.save();
+        let library = self.ui.library_config.clone();
+        let _ = crate::config::AppConfig::update(|config| config.set_library(library));
     }
 
     pub fn save_volume(&self) {
-        let mut config = crate::config::AppConfig::load();
-        config.library.volume = self.playback.volume;
-        let _ = config.save();
+        let volume = self.playback.volume;
+        crate::config::AppConfig::update_later(|config| config.library.volume = volume);
     }
 
     pub fn begin_tracklist_load(&mut self, context: TrackListContext) {

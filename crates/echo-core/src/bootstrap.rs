@@ -11,6 +11,8 @@ use crate::config::{AppConfig, stale_value};
 use crate::events::{AppEvent, WorkerEvent};
 use crate::worker::Worker;
 
+const CONFIG_DAMAGE_NOTICE_SECS: u64 = 30;
+
 pub struct Bootstrap {
     pub state: AppState,
     pub config: AppConfig,
@@ -35,6 +37,9 @@ pub fn init() -> Bootstrap {
 
     let config = AppConfig::load();
     let mut state = initial_state(&config, &worker_tx);
+    if let Some(damage) = AppConfig::damage() {
+        state.set_status(damage.to_string(), CONFIG_DAMAGE_NOTICE_SECS);
+    }
 
     if config.spotify_credentials.is_some() {
         state.ui.mode = AppMode::Authenticating;

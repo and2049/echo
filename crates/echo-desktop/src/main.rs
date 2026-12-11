@@ -779,6 +779,8 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_app_quit(|_| {
             echo_core::config::AppConfig::flush_cache();
+            echo_core::config::AppConfig::flush_config();
+            echo_core::session::flush();
             async {}
         })
         .detach();

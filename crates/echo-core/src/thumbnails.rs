@@ -289,6 +289,25 @@ mod tests {
         tokio::fs::remove_file(path).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn a_cached_thumbnail_that_no_longer_decodes_is_dropped_for_a_fresh_download() {
+        let url = format!("file://missing-truncated-thumbnail-{}", std::process::id());
+        let path = disk_path(&url);
+        tokio::fs::create_dir_all(thumbs_dir()).await.unwrap();
+        tokio::fs::write(&path, b"\x89PNG truncated").await.unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        crate::image_tasks::spawn_thumbnail_processing(url, ThumbTier::Small, tx);
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            event,
+            WorkerEvent::ThumbnailProcessed { artwork: None, .. }
+        ));
+        assert!(!path.exists());
+    }
+
     #[test]
     fn disk_path_uses_spotify_url_segment() {
         let url = "https://i.scdn.co/image/ab67616d00004851b0fe40a6e1692822115acfce";

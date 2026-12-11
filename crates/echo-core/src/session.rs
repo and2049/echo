@@ -2,9 +2,9 @@
 //! the manually queued tracks and the shuffle/repeat modes, kept in `session.json` under the
 //! config directory.
 //!
-//! The reducer saves it whenever the session changes enough to matter ([`persist_if_changed`],
-//! at most every ten seconds of progress) and the frontends save it once more on every way out
-//! ([`persist`]). At launch [`restore`] puts the track back paused where it stopped and records a
+//! The reducer hands it to a writer thread whenever the session changes enough to matter
+//! ([`persist_if_changed`], at most every thirty seconds of progress), and the frontends write
+//! it once more on every way out ([`persist`], [`flush`]). At launch [`restore`] puts the track back paused where it stopped and records a
 //! [`PendingResume`]; play, next and previous then start it through the ordinary `PlayTrack`
 //! path ([`resume_event`]), and [`complete_resume`] finishes the job once the worker confirms
 //! the start: the position is kept instead of reset to zero, the saved seek is sent, and the
@@ -12,6 +12,8 @@
 //! drops the pending resume.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, MutexGuard, Once, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -19,13 +21,19 @@ use tokio::sync::mpsc;
 
 use crate::{
     app::AppState,
-    config::echo_config_root,
+    config::{FlushDelays, Pending, echo_config_root},
     events::{AppEvent, WorkerEvent},
     image_tasks,
     models::{PlaybackItem, PlaybackTarget, PlayingContext, Track, TrackSource},
 };
 
-const PROGRESS_SAVE_STEP_MS: u32 = 10_000;
+const PROGRESS_SAVE_STEP_MS: u32 = 30_000;
+/// A track change arrives as several worker events in a row; waiting this long for them to
+/// stop writes the session once.
+const SESSION_FLUSH: FlushDelays = FlushDelays {
+    quiet: Duration::from_millis(500),
+    max: Duration::from_secs(2),
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackSession {
@@ -95,7 +103,7 @@ pub fn load_from(path: &Path) -> Option<PlaybackSession> {
 }
 
 pub fn save_to(path: &Path, session: &PlaybackSession) -> Result<()> {
-    crate::config::write_file(path, serde_json::to_string(session)?)
+    crate::config::write_atomically(path, &serde_json::to_vec(session)?)
 }
 
 /// What the running state would save, or `None` while nothing has played yet.
@@ -119,12 +127,16 @@ pub fn snapshot(state: &AppState) -> Option<PlaybackSession> {
     })
 }
 
+/// Writes the session before returning, for the way out of the app.
 pub fn persist(state: &AppState) {
     if let Some(session) = snapshot(state) {
-        let _ = save_to(&path(), &session);
+        let file = session_file();
+        file.save_later(session);
+        let _ = file.flush();
     }
 }
 
+/// Hands the session to the writer thread when it changed enough to be worth a save.
 pub fn persist_if_changed(state: &mut AppState) {
     let Some(mark) = SaveMark::of(state) else {
         return;
@@ -135,8 +147,98 @@ pub fn persist_if_changed(state: &mut AppState) {
     let Some(session) = snapshot(state) else {
         return;
     };
-    if save_to(&path(), &session).is_ok() {
-        state.playback.session_mark = Some(mark);
+    session_file().save_later(session);
+    state.playback.session_mark = Some(mark);
+}
+
+/// Writes a session the writer thread has not written yet. A no-op when there is none.
+pub fn flush() {
+    if let Some(file) = SESSION_FILE.get() {
+        let _ = file.flush();
+    }
+}
+
+static SESSION_FILE: OnceLock<SessionFile> = OnceLock::new();
+
+fn session_file() -> &'static SessionFile {
+    static FLUSHER: Once = Once::new();
+    let file = SESSION_FILE.get_or_init(|| SessionFile::new(path()));
+    FLUSHER.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("session-flush".into())
+            .spawn(|| file.run_flusher());
+    });
+    file
+}
+
+struct SessionStore {
+    session: Option<PlaybackSession>,
+    pending: Pending,
+}
+
+struct SessionFile {
+    path: PathBuf,
+    store: Mutex<SessionStore>,
+    /// Taken before `store` and held through the write, so writes land in the order their
+    /// sessions were handed over.
+    writing: Mutex<()>,
+    changed: Condvar,
+}
+
+impl SessionFile {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            store: Mutex::new(SessionStore {
+                session: None,
+                pending: Pending::Clean,
+            }),
+            writing: Mutex::new(()),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn store(&self) -> MutexGuard<'_, SessionStore> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn save_later(&self, session: PlaybackSession) {
+        let mut store = self.store();
+        store.session = Some(session);
+        store.pending.mark(Instant::now());
+        self.changed.notify_one();
+    }
+
+    fn flush(&self) -> Result<()> {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = {
+            let mut store = self.store();
+            if store.pending == Pending::Clean {
+                return Ok(());
+            }
+            store.pending = Pending::Clean;
+            store.session.clone()
+        };
+        let Some(session) = session else {
+            return Ok(());
+        };
+        if let Err(error) = save_to(&self.path, &session) {
+            self.store().pending.mark(Instant::now());
+            self.changed.notify_one();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn run_flusher(&self) {
+        crate::config::run_flusher(
+            &self.store,
+            &self.changed,
+            |store| store.pending.due_at(SESSION_FLUSH),
+            || {
+                let _ = self.flush();
+            },
+        );
     }
 }
 
@@ -294,6 +396,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_session_file_from_the_current_release_loads() {
+        let dir = crate::config::test_files::TempDir::new("session-release");
+        let path = dir.0.join("session.json");
+        std::fs::write(
+            &path,
+            r#"{"item":{"id":"a","source":"Spotify","local_path":null,"title":"T","artist":"A",
+            "duration_ms":240000,"image_url":null,"album_id":"al","artist_id":null},
+            "context":{"context_id":"pl","is_album":false},"progress_ms":65000,
+            "is_shuffled":true,"repeat_mode":"Context","queue":[{"id":"q1","name":"Q",
+            "artist":"A","duration_ms":1000,"image_url":null,"album_id":null}]}"#,
+        )
+        .unwrap();
+        let session = load_from(&path).unwrap();
+        assert_eq!(session.item.id, "a");
+        assert_eq!(session.progress_ms, 65_000);
+        assert_eq!(session.queue[0].id, "q1");
+        assert_eq!(session.context.unwrap().context_id, "pl");
+    }
+
+    #[test]
+    fn handed_over_sessions_are_written_once_with_the_latest() {
+        let dir = crate::config::test_files::TempDir::new("session-handover");
+        let path = dir.0.join("session.json");
+        let file = SessionFile::new(path.clone());
+        file.flush().unwrap();
+        assert!(!path.exists());
+        for progress_ms in [1_000, 2_000, 3_000] {
+            file.save_later(PlaybackSession {
+                progress_ms,
+                ..session()
+            });
+        }
+        assert!(!path.exists());
+        file.flush().unwrap();
+        assert_eq!(load_from(&path).unwrap().progress_ms, 3_000);
+        std::fs::write(&path, "marker").unwrap();
+        file.flush().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "marker");
+    }
+
+    #[test]
+    fn the_writer_thread_writes_a_handed_over_session_without_a_flush() {
+        let dir = crate::config::test_files::TempDir::new("session-thread");
+        let path = dir.0.join("session.json");
+        let file: &'static SessionFile = Box::leak(Box::new(SessionFile::new(path.clone())));
+        std::thread::spawn(|| file.run_flusher());
+        file.save_later(session());
+        let start = Instant::now();
+        while load_from(&path).is_none() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(load_from(&path), Some(session()));
+    }
+
+    #[test]
+    fn a_failed_write_is_tried_again() {
+        let dir = crate::config::test_files::TempDir::new("session-retry");
+        let path = dir.0.join("session.json");
+        let file = SessionFile::new(path.clone());
+        let blocked = crate::config::temporary_path(&path);
+        std::fs::create_dir(&blocked).unwrap();
+        file.save_later(session());
+        assert!(file.flush().is_err());
+        std::fs::remove_dir(&blocked).unwrap();
+        assert!(file.store().pending.due_at(SESSION_FLUSH).is_some());
+        file.flush().unwrap();
+        assert_eq!(load_from(&path), Some(session()));
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_previous_session() {
+        let dir = crate::config::test_files::TempDir::new("session-interrupted");
+        let path = dir.0.join("session.json");
+        save_to(&path, &session()).unwrap();
+        let mut next = session();
+        next.progress_ms = 90_000;
+        crate::config::test_files::assert_failed_write_keeps_previous(&path, || {
+            assert!(save_to(&path, &next).is_err());
+        });
+        assert_eq!(load_from(&path), Some(session()));
+    }
+
     #[tokio::test]
     async fn restore_pauses_the_track_where_it_stopped_and_shows_the_queue() {
         let (_app_tx, _app_rx, worker_tx) = channels();
@@ -374,9 +559,9 @@ mod tests {
         let first = SaveMark::of(&state).unwrap();
         assert!(first.needs_save(None));
 
-        state.playback.progress_ms = 4_000;
+        state.playback.progress_ms = 29_000;
         assert!(!SaveMark::of(&state).unwrap().needs_save(Some(&first)));
-        state.playback.progress_ms = 12_000;
+        state.playback.progress_ms = 30_000;
         assert!(SaveMark::of(&state).unwrap().needs_save(Some(&first)));
 
         state.playback.progress_ms = 0;

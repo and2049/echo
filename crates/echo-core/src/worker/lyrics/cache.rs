@@ -66,13 +66,10 @@ pub(super) fn read(path: &Path) -> Cached {
 }
 
 pub(super) fn write(path: &Path, answer: &Option<Lyrics>) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(text) = serde_json::to_string(&Stored {
+    if let Ok(text) = serde_json::to_vec(&Stored {
         found: answer.clone(),
     }) {
-        let _ = std::fs::write(path, text);
+        let _ = crate::config::write_atomically(path, &text);
     }
 }
 
@@ -138,6 +135,17 @@ mod tests {
 
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(read(&path), Cached::Missing);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_previous_answer() {
+        let dir = TempDir::new("interrupted");
+        let path = dir.0.join("answer.json");
+        write(&path, &lyrics("old"));
+        crate::config::test_files::assert_failed_write_keeps_previous(&path, || {
+            write(&path, &lyrics("new"));
+        });
+        assert_eq!(read(&path), Cached::Fresh(lyrics("old")));
     }
 
     #[tokio::test]

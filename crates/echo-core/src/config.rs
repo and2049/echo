@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,7 +15,7 @@ use crate::models::{
     TrackListContextKind,
 };
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AuthTokens {
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
@@ -25,7 +27,7 @@ pub struct SpotifyCredentials {
     pub client_secret: String,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 pub struct AppConfig {
     pub spotify_credentials: Option<SpotifyCredentials>,
     pub auth_tokens: Option<AuthTokens>,
@@ -610,32 +612,60 @@ pub fn debug_log_path(name: impl AsRef<Path>) -> PathBuf {
 
 impl AppConfig {
     pub fn clear_auth_tokens() -> Result<()> {
-        let mut config = Self::load();
-        config.auth_tokens = None;
-        config.save()
+        Self::update(|config| config.auth_tokens = None)
     }
 
     pub fn config_path() -> PathBuf {
         echo_config_root().join("config.toml")
     }
 
+    /// A copy of the process-wide config. `config.toml` is read once per run, by the first
+    /// call; from then on the copy in memory is the truth and every save writes it out whole,
+    /// so edits made to the file by hand while echo runs are overwritten by its next save.
     pub fn load() -> Self {
-        let path = Self::config_path();
-        if let Ok(contents) = fs::read_to_string(&path) {
-            toml::from_str(&contents).unwrap_or_default()
-        } else {
-            Self::default()
+        config_file().snapshot()
+    }
+
+    /// Replaces the whole process-wide config with `self` and writes it. Anything another
+    /// writer saved since `self` was loaded is lost, so load, change and save without awaiting
+    /// in between, or better, use [`Self::update`].
+    pub fn save(&self) -> Result<()> {
+        config_file().update(|config| *config = self.clone())
+    }
+
+    /// Changes the process-wide config under its lock and writes it before returning. Writers
+    /// on any thread see each other's changes, so none can revert another's fields.
+    pub fn update(change: impl FnOnce(&mut AppConfig)) -> Result<()> {
+        config_file().update(change)
+    }
+
+    /// [`Self::update`] for settings that change in bursts, such as the volume while its key
+    /// repeats: the change is in effect at once and written a second after changes stop, or
+    /// by [`Self::flush_config`] on the way out.
+    pub fn update_later(change: impl FnOnce(&mut AppConfig)) {
+        config_file().update_later(change)
+    }
+
+    /// Writes a change [`Self::update_later`] is still holding. Called on the way out of the
+    /// app; a no-op when the config was never loaded or nothing is pending.
+    pub fn flush_config() {
+        if let Some(file) = CONFIG_FILE.get() {
+            let _ = file.flush();
         }
     }
 
-    pub fn save(&self) -> Result<()> {
-        let path = Self::config_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let toml_str = toml::to_string_pretty(self)?;
-        fs::write(path, toml_str)?;
-        Ok(())
+    /// Takes the library settings the UI keeps, all but the volume, which the playback state
+    /// owns and saves through `AppState::save_volume`.
+    pub fn set_library(&mut self, library: LibraryConfig) {
+        self.library = LibraryConfig {
+            volume: self.library.volume,
+            ..library
+        };
+    }
+
+    /// What was wrong with `config.toml` at launch, if anything.
+    pub fn damage() -> Option<ConfigDamage> {
+        config_file().damage()
     }
 
     pub fn cache_path() -> PathBuf {
@@ -716,9 +746,9 @@ impl AppConfig {
     }
 
     pub fn save_local_library(library: &LocalLibrary) -> Result<()> {
-        write_file(
+        write_atomically(
             &Self::local_library_path(),
-            serde_json::to_string_pretty(library)?,
+            serde_json::to_string_pretty(library)?.as_bytes(),
         )
     }
 
@@ -731,9 +761,9 @@ impl AppConfig {
     }
 
     pub fn save_local_playlists(playlists: &LocalPlaylists) -> Result<()> {
-        write_file(
+        write_atomically(
             &Self::local_playlists_path(),
-            serde_json::to_string_pretty(playlists)?,
+            serde_json::to_string_pretty(playlists)?.as_bytes(),
         )
     }
 
@@ -749,6 +779,10 @@ const CACHE_FLUSH_QUIET: Duration = Duration::from_secs(5);
 /// what a crash can lose; all of it can be fetched from Spotify again, and the one thing that
 /// cannot goes through [`AppConfig::update_cache_now`].
 const CACHE_FLUSH_MAX_DELAY: Duration = Duration::from_secs(30);
+const CACHE_FLUSH: FlushDelays = FlushDelays {
+    quiet: CACHE_FLUSH_QUIET,
+    max: CACHE_FLUSH_MAX_DELAY,
+};
 
 static CACHE_FILE: OnceLock<CacheFile> = OnceLock::new();
 
@@ -763,15 +797,22 @@ fn cache_file() -> &'static CacheFile {
     file
 }
 
-/// Whether the in-memory cache holds changes `cache.json` does not.
+/// How long a deferred write waits for changes to stop, and the longest any change waits.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FlushDelays {
+    pub(crate) quiet: Duration,
+    pub(crate) max: Duration,
+}
+
+/// Whether an in-memory copy holds changes its file does not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pending {
+pub(crate) enum Pending {
     Clean,
     Dirty { first: Instant, last: Instant },
 }
 
 impl Pending {
-    fn mark(&mut self, now: Instant) {
+    pub(crate) fn mark(&mut self, now: Instant) {
         *self = match *self {
             Self::Clean => Self::Dirty {
                 first: now,
@@ -781,13 +822,39 @@ impl Pending {
         };
     }
 
-    fn due_at(self) -> Option<Instant> {
+    pub(crate) fn due_at(self, delays: FlushDelays) -> Option<Instant> {
         match self {
             Self::Clean => None,
-            Self::Dirty { first, last } => {
-                Some((last + CACHE_FLUSH_QUIET).min(first + CACHE_FLUSH_MAX_DELAY))
-            }
+            Self::Dirty { first, last } => Some((last + delays.quiet).min(first + delays.max)),
         }
+    }
+}
+
+/// Waits on `changed` until `due_at` says a write is due, then calls `flush` without the
+/// lock held, forever. Run on a thread of its own per file.
+pub(crate) fn run_flusher<S>(
+    lock: &Mutex<S>,
+    changed: &Condvar,
+    due_at: impl Fn(&S) -> Option<Instant>,
+    flush: impl Fn(),
+) {
+    let mut store = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        let Some(due) = due_at(&store) else {
+            store = changed.wait(store).unwrap_or_else(PoisonError::into_inner);
+            continue;
+        };
+        let now = Instant::now();
+        if now < due {
+            store = changed
+                .wait_timeout(store, due - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+            continue;
+        }
+        drop(store);
+        flush();
+        store = lock.lock().unwrap_or_else(PoisonError::into_inner);
     }
 }
 
@@ -964,29 +1031,217 @@ impl CacheFile {
     }
 
     fn run_flusher(&self) {
-        let mut store = self.store();
-        loop {
-            let Some(due) = store.pending.due_at() else {
-                store = self
-                    .changed
-                    .wait(store)
-                    .unwrap_or_else(PoisonError::into_inner);
-                continue;
-            };
-            let now = Instant::now();
-            if now < due {
-                store = self
-                    .changed
-                    .wait_timeout(store, due - now)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0;
-                continue;
-            }
-            drop(store);
-            let _ = self.flush();
-            store = self.store();
+        run_flusher(
+            &self.store,
+            &self.changed,
+            |store| store.pending.due_at(CACHE_FLUSH),
+            || {
+                let _ = self.flush();
+            },
+        );
+    }
+}
+
+/// How long [`AppConfig::update_later`] waits for changes to stop, so holding a volume key down
+/// costs one write.
+const CONFIG_FLUSH: FlushDelays = FlushDelays {
+    quiet: Duration::from_secs(1),
+    max: Duration::from_secs(5),
+};
+
+static CONFIG_FILE: OnceLock<ConfigFile> = OnceLock::new();
+
+fn config_file() -> &'static ConfigFile {
+    static FLUSHER: Once = Once::new();
+    let file = CONFIG_FILE.get_or_init(|| ConfigFile::open(AppConfig::config_path()));
+    FLUSHER.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("config-flush".into())
+            .spawn(|| file.run_flusher());
+    });
+    file
+}
+
+/// A `config.toml` echo could not use as it found it. A file that is missing is not damaged:
+/// the defaults are what it would have held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigDamage {
+    /// The file was moved to `backup`, untouched. Echo runs on what it could still read of it
+    /// (see [`salvage_config`]) and saves a new `config.toml`.
+    MovedAside { backup: PathBuf },
+    /// The file could not be read or moved aside, so it is left where it is and nothing is
+    /// saved over it this run; echo runs on defaults.
+    LeftInPlace { error: String },
+}
+
+impl std::fmt::Display for ConfigDamage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MovedAside { backup } => write!(
+                f,
+                "config.toml was damaged: kept what could be read, original saved as {}",
+                backup.display()
+            ),
+            Self::LeftInPlace { error } => write!(
+                f,
+                "config.toml could not be read ({error}): using defaults, settings will not be saved"
+            ),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ConfigHealth {
+    Sound,
+    Damaged(ConfigDamage),
+}
+
+struct ConfigStore {
+    config: AppConfig,
+    health: ConfigHealth,
+    pending: Pending,
+    /// A hash of what the file holds, so a save that changes nothing is skipped.
+    on_disk: Option<u64>,
+}
+
+struct ConfigFile {
+    path: PathBuf,
+    /// Held through each write, so writes land in the order their changes were made.
+    store: Mutex<ConfigStore>,
+    changed: Condvar,
+}
+
+impl ConfigFile {
+    fn open(path: PathBuf) -> Self {
+        let (config, health, on_disk) = match fs::read(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (AppConfig::default(), ConfigHealth::Sound, None)
+            }
+            Ok(bytes) => match std::str::from_utf8(&bytes).map(toml::from_str::<AppConfig>) {
+                Ok(Ok(config)) => (config, ConfigHealth::Sound, Some(content_hash(&bytes))),
+                _ => {
+                    let config = salvage_config(&String::from_utf8_lossy(&bytes));
+                    let damage = move_aside(&path, "it does not parse".to_string());
+                    (config, ConfigHealth::Damaged(damage), None)
+                }
+            },
+            Err(error) => {
+                let damage = ConfigDamage::LeftInPlace {
+                    error: error.to_string(),
+                };
+                (AppConfig::default(), ConfigHealth::Damaged(damage), None)
+            }
+        };
+        Self {
+            path,
+            store: Mutex::new(ConfigStore {
+                config,
+                health,
+                pending: Pending::Clean,
+                on_disk,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn store(&self) -> MutexGuard<'_, ConfigStore> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn snapshot(&self) -> AppConfig {
+        self.store().config.clone()
+    }
+
+    fn damage(&self) -> Option<ConfigDamage> {
+        match &self.store().health {
+            ConfigHealth::Sound => None,
+            ConfigHealth::Damaged(damage) => Some(damage.clone()),
+        }
+    }
+
+    fn update(&self, change: impl FnOnce(&mut AppConfig)) -> Result<()> {
+        let mut store = self.store();
+        change(&mut store.config);
+        self.write(&mut store)
+    }
+
+    fn update_later(&self, change: impl FnOnce(&mut AppConfig)) {
+        let mut store = self.store();
+        change(&mut store.config);
+        store.pending.mark(Instant::now());
+        self.changed.notify_one();
+    }
+
+    fn flush(&self) -> Result<()> {
+        let mut store = self.store();
+        match store.pending {
+            Pending::Clean => Ok(()),
+            Pending::Dirty { .. } => self.write(&mut store),
+        }
+    }
+
+    /// Writes the whole config unless the file already holds it. A failed write stays pending,
+    /// so the flusher tries again.
+    fn write(&self, store: &mut ConfigStore) -> Result<()> {
+        if let ConfigHealth::Damaged(ConfigDamage::LeftInPlace { error }) = &store.health {
+            store.pending = Pending::Clean;
+            anyhow::bail!("config.toml is left untouched because it could not be read: {error}");
+        }
+        let bytes = toml::to_string_pretty(&store.config)?.into_bytes();
+        let hash = content_hash(&bytes);
+        if store.on_disk != Some(hash)
+            && let Err(error) = write_atomically(&self.path, &bytes)
+        {
+            store.pending.mark(Instant::now());
+            self.changed.notify_one();
+            return Err(error);
+        }
+        store.on_disk = Some(hash);
+        store.pending = Pending::Clean;
+        Ok(())
+    }
+
+    fn run_flusher(&self) {
+        run_flusher(
+            &self.store,
+            &self.changed,
+            |store| store.pending.due_at(CONFIG_FLUSH),
+            || {
+                let _ = self.flush();
+            },
+        );
+    }
+}
+
+/// Renames a `config.toml` echo cannot use to a name of its own beside it, so the credentials
+/// in it can be recovered by hand and no save ever lands on it.
+fn move_aside(path: &Path, reason: String) -> ConfigDamage {
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let backup = (0..)
+        .map(|n| match n {
+            0 => path.with_file_name(format!("config.broken-{stamp}.toml")),
+            n => path.with_file_name(format!("config.broken-{stamp}-{n}.toml")),
+        })
+        .find(|backup| !backup.exists())
+        .unwrap_or_default();
+    match fs::rename(path, &backup) {
+        Ok(()) => ConfigDamage::MovedAside { backup },
+        Err(error) => ConfigDamage::LeftInPlace {
+            error: format!("{reason}; moving it aside failed: {error}"),
+        },
+    }
+}
+
+/// The config held by the longest run of whole lines from the start of `text` that still
+/// parses: a file cut short keeps everything before the cut, and the Spotify credentials and
+/// tokens are written first.
+fn salvage_config(text: &str) -> AppConfig {
+    text.match_indices('\n')
+        .map(|(at, _)| at + 1)
+        .rev()
+        .chain([0])
+        .find_map(|end| toml::from_str(&text[..end]).ok())
+        .unwrap_or_default()
 }
 
 fn content_hash(bytes: &[u8]) -> u64 {
@@ -1000,23 +1255,57 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T
     serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
-pub(crate) fn write_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
-    if let Some(parent) = path.parent() {
+/// Writes beside `path` first and renames over it, so an interrupted write leaves the previous
+/// file intact.
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomically_with(path, |file| file.write_all(bytes))
+}
+
+/// [`write_atomically`] with the contents streamed by `write`. Whatever `write` or the rename
+/// fails on, the temporary file is removed and `path` keeps its previous contents. A symlinked
+/// `path` is followed, so the link itself survives, and the file's permissions carry over.
+pub(crate) fn write_atomically_with(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<()> {
+    let target = follow_symlink(path);
+    if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, contents)?;
+    let temporary = temporary_path(&target);
+    let mut file = fs::File::create(&temporary)?;
+    let written = write(&mut file).and_then(|()| match fs::metadata(&target) {
+        Ok(previous) => file.set_permissions(previous.permissions()),
+        Err(_) => Ok(()),
+    });
+    drop(file);
+    if let Err(error) = written.and_then(|()| fs::rename(&temporary, &target)) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.into());
+    }
     Ok(())
 }
 
-/// Writes beside `path` first, so an interrupted write leaves the previous file intact.
-pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+fn follow_symlink(path: &Path) -> PathBuf {
+    let is_link = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink());
+    match is_link {
+        true => fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        false => path.to_path_buf(),
     }
-    let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, bytes)?;
-    fs::rename(&temporary, path)?;
-    Ok(())
+}
+
+/// The temporary file a write to `target` goes through: hidden, beside it so the rename stays
+/// on one filesystem, and named after the process and thread so writers racing on the same
+/// target never share one. A thread runs one write at a time, so a name is only ever reused
+/// by the same thread once its previous write is over.
+pub(crate) fn temporary_path(target: &Path) -> PathBuf {
+    static NEXT_WRITER: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        static WRITER: u64 = NEXT_WRITER.fetch_add(1, Ordering::Relaxed);
+    }
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let writer = WRITER.with(|writer| *writer);
+    target.with_file_name(format!(".{name}.{}-{writer}.tmp", std::process::id()))
 }
 
 /// Maps and sets are written in key order so an unchanged cache serialises to the same bytes,
@@ -1192,7 +1481,390 @@ fn load_themes_from_dir(
 }
 
 #[cfg(test)]
+pub(crate) mod test_files {
+    use super::*;
+
+    /// A directory of the test's own, removed when it goes out of scope.
+    pub(crate) struct TempDir(pub PathBuf);
+
+    impl TempDir {
+        pub(crate) fn new(name: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "echo-{name}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Temporary files left in `dir`.
+    pub(crate) fn stray_temporaries(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect()
+    }
+
+    /// Runs `write` on this thread with its temporary file for `target` made impossible to
+    /// create, as a full disk would, and checks `target` kept its previous bytes.
+    pub(crate) fn assert_failed_write_keeps_previous(target: &Path, write: impl FnOnce()) {
+        let previous = fs::read(target).unwrap();
+        let blocked = temporary_path(target);
+        fs::create_dir(&blocked).unwrap();
+        write();
+        fs::remove_dir(&blocked).unwrap();
+        assert_eq!(fs::read(target).unwrap(), previous);
+        assert!(stray_temporaries(target.parent().unwrap()).is_empty());
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_files::{TempDir, stray_temporaries};
+
+    #[test]
+    fn a_write_failing_part_way_keeps_the_previous_file_and_leaves_no_temporary() {
+        let dir = TempDir::new("atomic-partial");
+        let path = dir.0.join("state.json");
+        write_atomically(&path, b"previous").unwrap();
+        let failed = write_atomically_with(&path, |file| {
+            file.write_all(b"half of the new")?;
+            Err(std::io::Error::other("disk full"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"previous");
+        assert!(stray_temporaries(&dir.0).is_empty());
+
+        write_atomically(&path, b"next").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"next");
+        assert!(stray_temporaries(&dir.0).is_empty());
+    }
+
+    #[test]
+    fn writers_racing_on_one_file_leave_one_whole_version_and_no_temporaries() {
+        let dir = TempDir::new("atomic-race");
+        let path = dir.0.join("thumb");
+        let versions: Vec<Vec<u8>> = (0..8u8).map(|n| vec![n; 64 * 1024]).collect();
+        std::thread::scope(|scope| {
+            for version in &versions {
+                let path = &path;
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        write_atomically(path, version).unwrap();
+                    }
+                });
+            }
+        });
+        assert!(versions.contains(&fs::read(&path).unwrap()));
+        assert!(stray_temporaries(&dir.0).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rewrite_keeps_the_files_permissions_and_its_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("atomic-permissions");
+        let real = dir.0.join("real.toml");
+        write_atomically(&real, b"first").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.0.join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write_atomically(&link, b"second").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"second");
+        let mode = fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    const RELEASE_CONFIG: &str = r#"[spotify_credentials]
+client_id = "client"
+client_secret = "secret"
+
+[auth_tokens]
+access_token = "access"
+refresh_token = "refresh"
+
+[library]
+auto_update = false
+recent_searches = ["echo"]
+pinned = ["playlist-1"]
+open_spotify_folders = []
+library_order = []
+sort_mode = "Alphabetical"
+playlist_order = []
+active_theme = "echo"
+theme_mode = "dark"
+dark_theme = "echo"
+language = "en"
+cover_img_pixels = 0
+condensed_lyrics_enabled = false
+vis_bins = 9
+enable_visualizer = false
+volume = 42
+relative_line_numbers = false
+bitrate = 320
+normalisation = true
+normalisation_pregain = 3.0
+immersive_backdrop = "lights"
+sidebar_width = 250.0
+close_to_tray = true
+top_items_range = "medium"
+
+[[library.folders]]
+name = "Folder"
+is_open = true
+playlists = ["playlist-2"]
+
+[library.window_bounds]
+x = 10.0
+y = 20.0
+width = 1200.0
+height = 800.0
+
+[library.playlist_playback.playlist-1]
+shuffle = true
+repeat = "Context"
+"#;
+
+    fn config_dir(name: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new(name);
+        let path = dir.0.join("config.toml");
+        (dir, path)
+    }
+
+    fn backups(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains("config.broken-"))
+            .collect()
+    }
+
+    #[test]
+    fn a_missing_config_starts_from_defaults_and_is_only_written_by_a_save() {
+        let (_dir, path) = config_dir("config-missing");
+        let file = ConfigFile::open(path.clone());
+        assert_eq!(file.damage(), None);
+        assert!(file.snapshot().spotify_credentials.is_none());
+        assert_eq!(file.snapshot().library.volume, 100);
+        assert!(!path.exists());
+
+        file.update(|config| config.library.volume = 30).unwrap();
+        let mut expected = AppConfig::default();
+        expected.library.volume = 30;
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            toml::to_string_pretty(&expected).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_config_from_the_current_release_loads_and_saves_in_the_same_layout() {
+        let (_dir, path) = config_dir("config-release");
+        let file = |config: &AppConfig| toml::to_string_pretty(config).unwrap();
+        let release: AppConfig = toml::from_str(RELEASE_CONFIG).unwrap();
+        fs::write(&path, file(&release)).unwrap();
+
+        let opened = ConfigFile::open(path.clone());
+        assert_eq!(opened.damage(), None);
+        let config = opened.snapshot();
+        assert_eq!(config.spotify_credentials.unwrap().client_secret, "secret");
+        assert_eq!(
+            config.auth_tokens.unwrap().refresh_token.unwrap(),
+            "refresh"
+        );
+        assert_eq!(config.library.volume, 42);
+        assert_eq!(config.library.folders[0].playlists, ["playlist-2"]);
+        assert!(config.library.playlist_playback["playlist-1"].shuffle);
+
+        opened.update(|_| ()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), file(&release));
+        opened.update(|config| config.library.volume = 7).unwrap();
+        let mut expected = release;
+        expected.library.volume = 7;
+        assert_eq!(fs::read_to_string(&path).unwrap(), file(&expected));
+    }
+
+    #[test]
+    fn a_cut_short_config_is_moved_aside_whole_and_its_credentials_kept() {
+        let (dir, path) = config_dir("config-truncated");
+        let cut = &RELEASE_CONFIG[..RELEASE_CONFIG.find("sort_mode").unwrap() + 14];
+        fs::write(&path, cut).unwrap();
+
+        let file = ConfigFile::open(path.clone());
+        let [backup] = backups(&dir.0).try_into().unwrap();
+        assert_eq!(
+            file.damage(),
+            Some(ConfigDamage::MovedAside {
+                backup: backup.clone()
+            })
+        );
+        assert_eq!(fs::read_to_string(&backup).unwrap(), cut);
+        assert!(!path.exists());
+        let config = file.snapshot();
+        assert_eq!(config.spotify_credentials.unwrap().client_id, "client");
+        assert_eq!(config.auth_tokens.unwrap().access_token.unwrap(), "access");
+        assert_eq!(config.library.pinned, ["playlist-1"]);
+
+        file.update(|config| config.library.volume = 55).unwrap();
+        let saved: AppConfig = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.spotify_credentials.unwrap().client_secret, "secret");
+        assert_eq!(saved.library.volume, 55);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), cut);
+    }
+
+    #[test]
+    fn an_unparseable_config_is_never_replaced_by_defaults() {
+        let (dir, path) = config_dir("config-garbage");
+        let garbage = [0u8, 159, 146, 150, b'\n', b'=', b'['];
+        fs::write(&path, garbage).unwrap();
+
+        let file = ConfigFile::open(path.clone());
+        assert!(matches!(
+            file.damage(),
+            Some(ConfigDamage::MovedAside { .. })
+        ));
+        assert!(file.snapshot().spotify_credentials.is_none());
+        let [backup] = backups(&dir.0).try_into().unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), garbage);
+
+        let reopened = ConfigFile::open(path.clone());
+        assert_eq!(reopened.damage(), None);
+        assert_eq!(backups(&dir.0).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_config_that_cannot_be_moved_aside_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, path) = config_dir("config-stuck");
+        fs::write(&path, "[spotify_credentials\nclient_id = ").unwrap();
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let file = ConfigFile::open(path.clone());
+        let saved = file.update(|config| config.library.volume = 1);
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(
+            file.damage(),
+            Some(ConfigDamage::LeftInPlace { .. })
+        ));
+        assert!(saved.is_err());
+        assert_eq!(file.snapshot().library.volume, 1);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[spotify_credentials\nclient_id = "
+        );
+    }
+
+    #[test]
+    fn writers_on_different_threads_keep_each_others_changes() {
+        let (_dir, path) = config_dir("config-writers");
+        let file = ConfigFile::open(path.clone());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for volume in 0..=50 {
+                    file.update(|config| config.library.volume = volume)
+                        .unwrap();
+                }
+            });
+            scope.spawn(|| {
+                for n in 0..=50 {
+                    file.update(|config| {
+                        config.auth_tokens = Some(AuthTokens {
+                            access_token: Some(format!("access-{n}")),
+                            refresh_token: None,
+                        })
+                    })
+                    .unwrap();
+                }
+            });
+        });
+        let saved: AppConfig = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.library.volume, 50);
+        assert_eq!(
+            saved.auth_tokens.unwrap().access_token.unwrap(),
+            "access-50"
+        );
+    }
+
+    fn saved_volume(path: &Path) -> u32 {
+        toml::from_str::<AppConfig>(&fs::read_to_string(path).unwrap())
+            .unwrap()
+            .library
+            .volume
+    }
+
+    #[test]
+    fn a_burst_of_volume_steps_is_written_once_with_the_last_value() {
+        let (_dir, path) = config_dir("config-volume-burst");
+        let file = ConfigFile::open(path.clone());
+        file.update(|config| config.library.volume = 50).unwrap();
+        for step in 1..=20 {
+            file.update_later(|config| config.library.volume = 50 + step);
+            assert_eq!(file.snapshot().library.volume, 50 + step);
+        }
+        assert_eq!(saved_volume(&path), 50);
+        file.flush().unwrap();
+        assert_eq!(saved_volume(&path), 70);
+
+        fs::write(&path, "marker").unwrap();
+        file.flush().unwrap();
+        file.update_later(|config| config.library.volume = 70);
+        file.flush().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "marker");
+    }
+
+    #[test]
+    fn a_deferred_change_is_written_once_changes_stop() {
+        let (_dir, path) = config_dir("config-volume-quiet");
+        let file: &'static ConfigFile = Box::leak(Box::new(ConfigFile::open(path.clone())));
+        std::thread::spawn(|| file.run_flusher());
+        let start = Instant::now();
+        file.update_later(|config| config.library.volume = 12);
+        while !path.exists() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(start.elapsed() >= CONFIG_FLUSH.quiet);
+        assert_eq!(saved_volume(&path), 12);
+    }
+
+    #[test]
+    fn saving_the_library_settings_keeps_the_volume_saved_since_launch() {
+        let mut config = AppConfig::default();
+        let launch_library = config.library.clone();
+        config.library.volume = 35;
+        let mut library = launch_library;
+        library.sidebar_collapsed = Some(true);
+        config.set_library(library);
+        assert_eq!(config.library.volume, 35);
+        assert_eq!(config.library.sidebar_collapsed, Some(true));
+    }
+
+    #[test]
+    fn a_failed_config_save_keeps_the_previous_file() {
+        let (_dir, path) = config_dir("config-interrupted");
+        let file = ConfigFile::open(path.clone());
+        file.update(|config| config.library.volume = 20).unwrap();
+        super::test_files::assert_failed_write_keeps_previous(&path, || {
+            assert!(file.update(|config| config.library.volume = 80).is_err());
+        });
+        file.update(|_| ()).unwrap();
+        let saved: AppConfig = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.library.volume, 80);
+    }
+
     #[test]
     fn right_panel_width_defaults_and_survives_panel_switches() {
         let mut config: LibraryConfig = toml::from_str("sidebar_width = 250.0").unwrap();
@@ -1239,18 +1911,21 @@ mod tests {
     fn pending_writes_wait_for_quiet_but_never_past_the_max_delay() {
         let start = Instant::now();
         let mut pending = Pending::Clean;
-        assert_eq!(pending.due_at(), None);
+        assert_eq!(pending.due_at(CACHE_FLUSH), None);
         pending.mark(start);
-        assert_eq!(pending.due_at(), Some(start + CACHE_FLUSH_QUIET));
+        assert_eq!(pending.due_at(CACHE_FLUSH), Some(start + CACHE_FLUSH_QUIET));
         let later = start + Duration::from_secs(3);
         pending.mark(later);
-        assert_eq!(pending.due_at(), Some(later + CACHE_FLUSH_QUIET));
+        assert_eq!(pending.due_at(CACHE_FLUSH), Some(later + CACHE_FLUSH_QUIET));
         let mut at = later;
         while at < start + CACHE_FLUSH_MAX_DELAY {
             at += Duration::from_secs(1);
             pending.mark(at);
         }
-        assert_eq!(pending.due_at(), Some(start + CACHE_FLUSH_MAX_DELAY));
+        assert_eq!(
+            pending.due_at(CACHE_FLUSH),
+            Some(start + CACHE_FLUSH_MAX_DELAY)
+        );
     }
 
     #[test]
@@ -1301,12 +1976,12 @@ mod tests {
         file.flush().unwrap();
         let previous = fs::read(&file.path).unwrap();
 
-        let temporary = file.path.with_extension("json.tmp");
+        let temporary = temporary_path(&file.path);
         fs::create_dir(&temporary).unwrap();
         insert_cooldown(&file, "second");
         assert!(file.flush().is_err());
         assert_eq!(fs::read(&file.path).unwrap(), previous);
-        assert!(file.store().pending.due_at().is_some());
+        assert!(file.store().pending.due_at(CACHE_FLUSH).is_some());
 
         fs::remove_dir(&temporary).unwrap();
         assert_eq!(file.flush().unwrap(), FlushOutcome::Written);
