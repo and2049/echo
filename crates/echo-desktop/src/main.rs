@@ -551,7 +551,11 @@ impl EchoApp {
             echo_core::events::WorkerEvent::AuthenticationComplete
         );
         // Arrives ten times a second during playback and only moves the position.
-        let position_only = matches!(&event, echo_core::events::WorkerEvent::Tick);
+        let position_only = matches!(
+            &event,
+            echo_core::events::WorkerEvent::Tick
+                | echo_core::events::WorkerEvent::PlaybackProgress(_)
+        );
         apply_worker_event(event, &mut self.state, &self.app_tx, &self.worker_tx);
         if signed_in {
             self.open_home(cx);

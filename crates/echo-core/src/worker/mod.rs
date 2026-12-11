@@ -2,6 +2,7 @@ pub mod api;
 pub mod artist_page;
 pub mod audio;
 pub mod browse;
+mod debug_log;
 pub mod errors;
 mod liked_songs;
 pub mod local_files;
@@ -10,26 +11,30 @@ mod lyrics;
 pub mod media;
 mod playlist_edit;
 mod rootlist;
+#[cfg(test)]
+mod test_support;
 pub mod tracks;
 pub mod visualization;
 pub mod volume;
 
 use crate::config::AppConfig;
-use crate::events::{AppEvent, WorkerEvent};
+use crate::events::{AppEvent, PlaybackSnapshot, WorkerEvent};
 use crate::models::{
-    LocalLibrary, LocalPlaylist, LocalPlaylistEntry, PlaybackItem, PlaybackTarget, PlayingContext,
-    Track, TrackSource, stable_local_playlist_id,
+    LocalLibrary, LocalPlaylist, LocalPlaylistEntry, PlaybackItem, PlaybackTarget, Track,
+    TrackSource, stable_local_playlist_id,
 };
 use api::SpotifyWorker;
 use local_playback::{
-    LocalPlaybackEngine, LocalPlaybackError, LocalPlaybackSnapshot, LocalPlaybackTick, RepeatMode,
+    LocalPlaybackEngine, LocalPlaybackError, LocalPlaybackResult, LocalPlaybackSnapshot,
+    LocalPlaybackTick, RepeatMode,
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use rspotify::clients::OAuthClient;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -72,7 +77,6 @@ pub struct Worker {
     tx: mpsc::Sender<WorkerEvent>,
     media_tx: mpsc::Sender<media::MediaUpdate>,
     first_party: Option<api::first_party::SpotifyWebApi>,
-    artist_page_generation: Arc<AtomicU64>,
     spotify_mixer: Arc<parking_lot::Mutex<Option<Arc<dyn librespot_playback::mixer::Mixer>>>>,
     spotify_spirc: Arc<parking_lot::Mutex<Option<librespot_connect::Spirc>>>,
     spotify_session: SessionHolder,
@@ -82,8 +86,23 @@ pub struct Worker {
     play_in_flight: Arc<AtomicBool>,
 }
 
-fn save_playlists_cache(playlists: Vec<crate::models::Playlist>) {
-    AppConfig::update_cache(|cache| cache.set_playlists(playlists));
+/// Refetches the whole playlist library, then caches and publishes it.
+pub(crate) async fn publish_playlists(
+    sp: &SpotifyWorker,
+    tx: &mpsc::Sender<WorkerEvent>,
+) -> anyhow::Result<()> {
+    let playlists = sp.fetch_playlists().await?;
+    AppConfig::update_cache(|cache| cache.set_playlists(playlists.clone()));
+    let _ = tx.send(WorkerEvent::PlaylistsLoaded(playlists)).await;
+    Ok(())
+}
+
+/// Refetches the saved albums, then caches and publishes them; a failure keeps those shown.
+async fn publish_albums(sp: &SpotifyWorker, tx: &mpsc::Sender<WorkerEvent>) {
+    if let Ok(albums) = sp.fetch_albums().await {
+        AppConfig::update_cache(|cache| cache.set_saved_albums(albums.clone()));
+        let _ = tx.send(WorkerEvent::AlbumsLoaded(albums)).await;
+    }
 }
 
 fn save_rootlist_cache(rootlist: Vec<crate::models::RootlistEntry>) {
@@ -113,10 +132,6 @@ pub(crate) async fn refresh_spotify_folders(
     }
 }
 
-fn save_saved_albums_cache(albums: Vec<crate::models::Album>) {
-    AppConfig::update_cache(|cache| cache.set_saved_albums(albums));
-}
-
 fn invalidate_playlist_context_cache(playlist_id: &str) {
     AppConfig::update_cache(|cache| cache.invalidate_playlist_context(playlist_id));
 }
@@ -125,6 +140,83 @@ fn invalidate_playlist_context_cache(playlist_id: &str) {
 enum ActivePlaybackSource {
     Spotify,
     Local,
+}
+
+/// Which engine owns playback, shared with the Spotify sync tasks: a report that lands after
+/// local playback took over must not replace what the local engine publishes, which after a
+/// start is only its progress.
+#[derive(Clone, Default)]
+struct ActiveSource(Arc<parking_lot::Mutex<Option<ActivePlaybackSource>>>);
+
+impl ActiveSource {
+    fn set(&self, source: Option<ActivePlaybackSource>) {
+        *self.0.lock() = source;
+    }
+
+    fn is_local(&self) -> bool {
+        *self.0.lock() == Some(ActivePlaybackSource::Local)
+    }
+}
+
+/// Runs `task` once every task chained before it has finished, so edits to the same list
+/// apply in the order they were issued.
+fn chain(
+    slot: &mut Option<tokio::task::JoinHandle<()>>,
+    task: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    let previous = slot.take();
+    *slot = Some(tokio::spawn(async move {
+        if let Some(previous) = previous {
+            let _ = previous.await;
+        }
+        task.await;
+    }));
+}
+
+/// Waits for every task chained in `slot`.
+async fn settle(slot: &mut Option<tokio::task::JoinHandle<()>>) {
+    if let Some(task) = slot.take() {
+        let _ = task.await;
+    }
+}
+
+/// Sign-in runs on its own task, up to minutes for a browser authorization. Meanwhile every
+/// command waits in arrival order, as most need the client it produces, while ticks and local
+/// playback carry on.
+enum AuthState {
+    Idle,
+    Pending {
+        result: tokio::sync::oneshot::Receiver<AuthResult>,
+        deferred: VecDeque<AppEvent>,
+    },
+}
+
+type AuthResult = (AppConfig, Result<SpotifyWorker, api::SpotifyAuthError>);
+
+/// The pending sign-in's result, `None` if its task died; never resolves while idle.
+async fn auth_finished(auth: &mut AuthState) -> Option<AuthResult> {
+    match auth {
+        AuthState::Pending { result, .. } => result.await.ok(),
+        AuthState::Idle => std::future::pending().await,
+    }
+}
+
+/// The next command: one deferred during sign-in, else a fresh one.
+async fn next_event(
+    replay: &mut VecDeque<AppEvent>,
+    rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+) -> Option<AppEvent> {
+    match replay.pop_front() {
+        Some(event) => Some(event),
+        None => rx.recv().await,
+    }
+}
+
+/// How a local playback command ended; `Played` carries the now-current track's id.
+enum LocalOutcome {
+    Played(Option<String>),
+    OutputUnavailable,
+    TrackFailed,
 }
 
 async fn emit_local_snapshot(
@@ -154,16 +246,15 @@ async fn emit_local_snapshot(
         ))
         .await;
     let _ = tx
-        .send(WorkerEvent::SyncPlaybackState {
+        .send(WorkerEvent::SyncPlaybackState(PlaybackSnapshot {
             is_playing: snapshot.is_playing,
             is_shuffled: snapshot.is_shuffled,
             repeat_mode: snapshot.repeat_mode,
-            volume: Some(snapshot.volume),
             device_name: "Local".to_string(),
             progress_ms: snapshot.progress_ms,
             item: snapshot.item,
             context: None,
-        })
+        }))
         .await;
     let _ = tx.send(WorkerEvent::QueueLoaded(snapshot.queue)).await;
 }
@@ -184,19 +275,6 @@ async fn emit_audio_output_recovered(tx: &mpsc::Sender<WorkerEvent>) {
     let _ = tx.send(WorkerEvent::AudioOutputRecovered).await;
 }
 
-/// One `playback_snapshot_from_client` result: (is_playing, is_shuffled, repeat_mode, volume,
-/// device_name, progress_ms, item, context).
-type PlaybackSyncSnapshot = (
-    bool,
-    bool,
-    String,
-    Option<u32>,
-    String,
-    u32,
-    Option<PlaybackItem>,
-    Option<PlayingContext>,
-);
-
 const SYNC_RETRY_ATTEMPTS: u32 = 8;
 
 /// Delay before retry `attempt` of the post-command playback sync. Attempt 0 fires immediately;
@@ -206,25 +284,10 @@ fn sync_retry_delay(attempt: u32) -> std::time::Duration {
     std::time::Duration::from_millis(250 * u64::from(attempt))
 }
 
-/// Appends one sync task's report to the sync debug log, recreating the file when it grows
-/// past ~1MB. Appending (rather than overwriting per task) keeps failed syncs inspectable
-/// after later successful ones.
+/// Appending (rather than overwriting per task) keeps failed syncs inspectable after later
+/// successful ones.
 fn write_sync_log(log: &str) {
-    use std::io::Write;
-    let path = crate::config::debug_log_path("echo-debug-sync.log");
-    if std::fs::metadata(&path)
-        .map(|meta| meta.len() > 1_000_000)
-        .unwrap_or(false)
-    {
-        let _ = std::fs::remove_file(&path);
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let _ = writeln!(file, "{log}");
-    }
+    debug_log::append("echo-debug-sync.log", log);
 }
 
 /// Whether a post-command sync snapshot represents the new playback state, as opposed to
@@ -244,22 +307,14 @@ fn should_publish_sync_snapshot(
 async fn send_sync_snapshot(
     tx: &mpsc::Sender<WorkerEvent>,
     output_available: &Arc<AtomicBool>,
-    snapshot: PlaybackSyncSnapshot,
+    active_source: &ActiveSource,
+    mut snapshot: PlaybackSnapshot,
 ) {
-    let (is_playing, is_shuffled, repeat_mode, volume, device_name, progress_ms, item, context) =
-        snapshot;
-    let _ = tx
-        .send(WorkerEvent::SyncPlaybackState {
-            is_playing: is_playing && output_available.load(Ordering::SeqCst),
-            is_shuffled,
-            repeat_mode,
-            volume,
-            device_name,
-            progress_ms,
-            item,
-            context,
-        })
-        .await;
+    if active_source.is_local() {
+        return;
+    }
+    snapshot.is_playing &= output_available.load(Ordering::SeqCst);
+    let _ = tx.send(WorkerEvent::SyncPlaybackState(snapshot)).await;
 }
 
 /// After a playlist starts playing, pushes its remembered shuffle/repeat to the device. The
@@ -276,12 +331,15 @@ async fn apply_playlist_playback_pref(sp: &mut SpotifyWorker, context_id: &str) 
         return;
     };
     let _ = sp.toggle_shuffle(pref.shuffle).await;
-    let repeat = match pref.repeat.as_str() {
+    let _ = sp.set_repeat_mode(repeat_state(&pref.repeat)).await;
+}
+
+fn repeat_state(label: &str) -> rspotify::model::RepeatState {
+    match label {
         "Track" => rspotify::model::RepeatState::Track,
         "Context" => rspotify::model::RepeatState::Context,
         _ => rspotify::model::RepeatState::Off,
-    };
-    let _ = sp.set_repeat_mode(repeat).await;
+    }
 }
 
 fn resolve_local_queue_tracks(track_ids: &[String], library: &LocalLibrary) -> Vec<Track> {
@@ -368,20 +426,11 @@ fn local_watch_path_relevant(path: &Path) -> bool {
 }
 
 fn is_folder_artwork_candidate(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "cover.jpg"
-            | "cover.jpeg"
-            | "cover.png"
-            | "folder.jpg"
-            | "folder.jpeg"
-            | "folder.png"
-            | "front.jpg"
-            | "front.png"
-    )
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            local_files::FOLDER_ARTWORK_NAMES.contains(&name.to_ascii_lowercase().as_str())
+        })
 }
 
 async fn hydrate_library_lists(sp: &SpotifyWorker, tx: mpsc::Sender<WorkerEvent>) {
@@ -415,16 +464,11 @@ async fn hydrate_library_lists(sp: &SpotifyWorker, tx: mpsc::Sender<WorkerEvent>
         let sp = sp.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
-            if let Ok(playlists) = sp.fetch_playlists().await {
-                save_playlists_cache(playlists.clone());
-                let _ = tx.send(WorkerEvent::PlaylistsLoaded(playlists)).await;
-            }
+            let _ = publish_playlists(&sp, &tx).await;
             let _ = tx
-                .send(WorkerEvent::HomeFeedFinished {
-                    feed: crate::home::HomeFeed::MadeForYou,
-                    range: None,
-                    success: false,
-                })
+                .send(WorkerEvent::HomeFeedFinished(
+                    crate::home::HomeFeed::MadeForYou,
+                ))
                 .await;
         });
     }
@@ -432,10 +476,7 @@ async fn hydrate_library_lists(sp: &SpotifyWorker, tx: mpsc::Sender<WorkerEvent>
     if albums_need_refresh {
         let sp = sp.clone();
         tokio::spawn(async move {
-            if let Ok(albums) = sp.fetch_albums().await {
-                save_saved_albums_cache(albums.clone());
-                let _ = tx.send(WorkerEvent::AlbumsLoaded(albums)).await;
-            }
+            publish_albums(&sp, &tx).await;
         });
     }
 }
@@ -450,6 +491,7 @@ async fn playback_handoff(
     tx: mpsc::Sender<WorkerEvent>,
     is_playing: Arc<AtomicBool>,
     handoff_tx: mpsc::Sender<String>,
+    active_source: ActiveSource,
 ) {
     use rspotify::prelude::{Id, OAuthClient};
 
@@ -460,30 +502,19 @@ async fn playback_handoff(
     }
 
     for attempt in 0..4u32 {
-        if let Ok(Some((playing, is_shuffled, repeat, vol, dev_name, progress_ms, item, context))) =
-            sp.sync_playback_state().await
-        {
-            let mut actual_playing = playing;
-            if playing && dev_name == "echo-rs" {
-                let _ = sp.toggle_playback(false).await;
-                actual_playing = false;
+        if let Ok(Some(mut snapshot)) = sp.sync_playback_state().await {
+            if active_source.is_local() {
+                return;
             }
-            is_playing.store(actual_playing, Ordering::SeqCst);
-            if let Some(item) = item.as_ref() {
+            if snapshot.is_playing && snapshot.device_name == audio::DEVICE_NAME {
+                let _ = sp.toggle_playback(false).await;
+                snapshot.is_playing = false;
+            }
+            is_playing.store(snapshot.is_playing, Ordering::SeqCst);
+            if let Some(item) = snapshot.item.as_ref() {
                 let _ = handoff_tx.send(item.id.clone()).await;
             }
-            let _ = tx
-                .send(WorkerEvent::SyncPlaybackState {
-                    is_playing: actual_playing,
-                    is_shuffled,
-                    repeat_mode: repeat,
-                    volume: vol,
-                    device_name: dev_name,
-                    progress_ms,
-                    item,
-                    context,
-                })
-                .await;
+            let _ = tx.send(WorkerEvent::SyncPlaybackState(snapshot)).await;
             if let Ok(queue) = sp.fetch_queue().await {
                 let _ = tx.send(WorkerEvent::QueueLoaded(queue)).await;
             }
@@ -519,21 +550,13 @@ fn spawn_refresh_library_lists(
         if let Some(session) = session {
             refresh_spotify_folders(session, tx.clone()).await;
         }
-        if let Ok(playlists) = sp.fetch_playlists().await {
-            save_playlists_cache(playlists.clone());
-            let _ = tx.send(WorkerEvent::PlaylistsLoaded(playlists)).await;
-        }
+        let _ = publish_playlists(&sp, &tx).await;
         let _ = tx
-            .send(WorkerEvent::HomeFeedFinished {
-                feed: crate::home::HomeFeed::MadeForYou,
-                range: None,
-                success: false,
-            })
+            .send(WorkerEvent::HomeFeedFinished(
+                crate::home::HomeFeed::MadeForYou,
+            ))
             .await;
-        if let Ok(albums) = sp.fetch_albums().await {
-            save_saved_albums_cache(albums.clone());
-            let _ = tx.send(WorkerEvent::AlbumsLoaded(albums)).await;
-        }
+        publish_albums(&sp, &tx).await;
     });
 }
 
@@ -553,7 +576,6 @@ impl Worker {
             tx,
             media_tx,
             first_party,
-            artist_page_generation: Arc::new(AtomicU64::new(0)),
             spotify_mixer: Arc::new(parking_lot::Mutex::new(None)),
             spotify_spirc: Arc::new(parking_lot::Mutex::new(None)),
             spotify_session: Arc::new(parking_lot::Mutex::new(None)),
@@ -564,6 +586,23 @@ impl Worker {
         }
     }
 
+    /// Whether `key` repeats the last play command within [`PLAY_DEBOUNCE`]; otherwise it
+    /// becomes the last one.
+    fn play_debounced(&mut self, key: PlayDebounceKey) -> bool {
+        let now = Instant::now();
+        if self
+            .play_debounce
+            .as_ref()
+            .is_some_and(|(last_key, last_time)| {
+                *last_key == key && now.duration_since(*last_time) < PLAY_DEBOUNCE
+            })
+        {
+            return true;
+        }
+        self.play_debounce = Some((key, now));
+        false
+    }
+
     fn spawn_playback_sync(
         client: rspotify::AuthCodeSpotify,
         tx: mpsc::Sender<WorkerEvent>,
@@ -571,6 +610,7 @@ impl Worker {
         previous_track_id: Option<String>,
         allow_same_track_reset: bool,
         output_available: Arc<AtomicBool>,
+        active_source: ActiveSource,
     ) {
         tokio::spawn(async move {
             // Wait for the flag instead of dropping the sync: a periodic-poll task in flight at
@@ -611,12 +651,14 @@ impl Worker {
 
                 match result {
                     Ok(Some(snapshot)) => {
-                        let (is_playing, _, _, _, _, progress_ms, ref item, _) = snapshot;
-                        let item_id = item.as_ref().map(|item| item.id.clone());
-                        if let Some(item) = item.as_ref() {
+                        let item_id = snapshot.item.as_ref().map(|item| item.id.clone());
+                        if let Some(item) = snapshot.item.as_ref() {
                             log.push_str(&format!(
                                 "  → Item: '{}', duration_ms={}, progress_ms={}, is_playing={}\n",
-                                item.title, item.duration_ms, progress_ms, is_playing
+                                item.title,
+                                item.duration_ms,
+                                snapshot.progress_ms,
+                                snapshot.is_playing
                             ));
                         } else {
                             log.push_str("  → playback.item is missing or unparseable\n");
@@ -625,7 +667,7 @@ impl Worker {
                         let publish = should_publish_sync_snapshot(
                             previous_track_id.as_deref(),
                             item_id.as_deref(),
-                            progress_ms,
+                            snapshot.progress_ms,
                             allow_same_track_reset,
                         );
                         last_snapshot = Some(snapshot);
@@ -639,6 +681,7 @@ impl Worker {
                             send_sync_snapshot(
                                 &tx,
                                 &output_available,
+                                &active_source,
                                 last_snapshot.take().expect("snapshot just stored"),
                             )
                             .await;
@@ -664,13 +707,53 @@ impl Worker {
                 log.push_str("All attempts exhausted; publishing the last snapshot as fallback.\n");
                 write_sync_log(&log);
                 sync_inflight.store(false, Ordering::SeqCst);
-                send_sync_snapshot(&tx, &output_available, snapshot).await;
+                send_sync_snapshot(&tx, &output_available, &active_source, snapshot).await;
                 return;
             }
             log.push_str("All attempts exhausted without any playback snapshot. Giving up.\n");
             write_sync_log(&log);
             sync_inflight.store(false, Ordering::SeqCst);
         });
+    }
+
+    /// Publishes a local playback command's result and mirrors it into `is_playing`. A
+    /// `started` command announces its track; any success that leaves sound playing, or
+    /// started a track, clears the audio-output error.
+    async fn report_local(
+        &self,
+        engine: &mut LocalPlaybackEngine,
+        is_playing: &AtomicBool,
+        result: LocalPlaybackResult<LocalPlaybackSnapshot>,
+        started: bool,
+    ) -> LocalOutcome {
+        match result {
+            Ok(snapshot) => {
+                is_playing.store(snapshot.is_playing, Ordering::SeqCst);
+                let recovered = started || snapshot.is_playing;
+                let item_id = snapshot.item.as_ref().map(|item| item.id.clone());
+                emit_local_snapshot(&self.tx, &self.media_tx, snapshot, started).await;
+                if recovered {
+                    emit_audio_output_recovered(&self.tx).await;
+                }
+                LocalOutcome::Played(item_id)
+            }
+            Err(LocalPlaybackError::OutputUnavailable(message)) => {
+                is_playing.store(false, Ordering::SeqCst);
+                emit_audio_output_unavailable(&self.tx, &self.media_tx, engine.snapshot(), message)
+                    .await;
+                LocalOutcome::OutputUnavailable
+            }
+            Err(LocalPlaybackError::Track(error)) => {
+                let _ = self
+                    .tx
+                    .send(WorkerEvent::ApiRequestFailed {
+                        label: "Local playback".to_string(),
+                        message: error.to_string(),
+                    })
+                    .await;
+                LocalOutcome::TrackFailed
+            }
+        }
     }
 
     pub async fn run(mut self) {
@@ -682,7 +765,7 @@ impl Worker {
         let is_playing = Arc::new(AtomicBool::new(false));
         let sync_inflight = Arc::new(AtomicBool::new(false));
         let mut current_track_id: Option<String> = None;
-        let mut active_playback_source: Option<ActivePlaybackSource> = None;
+        let active_source = ActiveSource::default();
         let mut sleep_deadline: Option<tokio::time::Instant> = None;
         let mut local_playback = LocalPlaybackEngine::default();
         let (local_scan_tx, mut local_scan_rx) = mpsc::channel::<(PathBuf, LocalScanResult)>(4);
@@ -693,6 +776,12 @@ impl Worker {
         let mut pending_watch_scan: Option<PathBuf> = None;
         let mut _local_watcher: Option<RecommendedWatcher> = None;
         let mut local_watch_debounce = tokio::time::interval(std::time::Duration::from_secs(2));
+        let mut auth = AuthState::Idle;
+        let mut replay: VecDeque<AppEvent> = VecDeque::new();
+        let mut search_task: Option<tokio::task::JoinHandle<()>> = None;
+        let mut queue_fetch_task: Option<tokio::task::JoinHandle<()>> = None;
+        let mut queue_task: Option<tokio::task::JoinHandle<()>> = None;
+        let mut library_task: Option<tokio::task::JoinHandle<()>> = None;
 
         loop {
             tokio::select! {
@@ -759,7 +848,7 @@ impl Worker {
                         _ => {}
                     }
                     if let Some(ref sp) = spotify_opt
-                        && active_playback_source != Some(ActivePlaybackSource::Local)
+                        && !active_source.is_local()
                         && !sync_inflight.swap(true, Ordering::SeqCst) {
                         let client = sp.client.clone();
                         let tx = self.tx.clone();
@@ -767,13 +856,15 @@ impl Worker {
                         let is_playing_clone = is_playing.clone();
                         let sync_inflight_clone = sync_inflight.clone();
                         let output_available = self.spotify_output_available.clone();
+                        let active_source = active_source.clone();
                         tokio::spawn(async move {
-                            if let Ok(Some((playing, shuffled, repeat, vol, dev_name, progress_ms, item, context))) = SpotifyWorker::playback_snapshot_from_client(&client).await {
-                                let playing = playing
-                                    && output_available.load(Ordering::SeqCst);
-                                is_playing_clone.store(playing, std::sync::atomic::Ordering::SeqCst);
-                                let _ = media_tx.send(media::MediaUpdate::Playback(playing, progress_ms)).await;
-                                if let Some(ref track) = item {
+                            if let Ok(Some(mut snapshot)) = SpotifyWorker::playback_snapshot_from_client(&client).await
+                                && !active_source.is_local()
+                            {
+                                snapshot.is_playing &= output_available.load(Ordering::SeqCst);
+                                is_playing_clone.store(snapshot.is_playing, std::sync::atomic::Ordering::SeqCst);
+                                let _ = media_tx.send(media::MediaUpdate::Playback(snapshot.is_playing, snapshot.progress_ms)).await;
+                                if let Some(ref track) = snapshot.item {
                                     let _ = media_tx.send(media::MediaUpdate::Metadata {
                                         title: track.title.clone(),
                                         artist: track.artist.clone(),
@@ -782,7 +873,7 @@ impl Worker {
                                         cover_url: track.image_url.clone(),
                                     }).await;
                                 }
-                                let _ = tx.send(WorkerEvent::SyncPlaybackState { is_playing: playing, is_shuffled: shuffled, repeat_mode: repeat, volume: vol, device_name: dev_name, progress_ms, item, context }).await;
+                                let _ = tx.send(WorkerEvent::SyncPlaybackState(snapshot)).await;
                             }
                             sync_inflight_clone.store(false, Ordering::SeqCst);
                         });
@@ -795,7 +886,7 @@ impl Worker {
                         && tokio::time::Instant::now() >= deadline
                     {
                         sleep_deadline = None;
-                        if active_playback_source == Some(ActivePlaybackSource::Local) {
+                        if active_source.is_local() {
                             if let Ok(snapshot) = local_playback.toggle_playback(false) {
                                 is_playing.store(false, std::sync::atomic::Ordering::SeqCst);
                                 emit_local_snapshot(&self.tx, &self.media_tx, snapshot, false).await;
@@ -809,8 +900,11 @@ impl Worker {
                         }
                         let _ = self.tx.send(WorkerEvent::SleepTimerExpired).await;
                     }
-                    if active_playback_source == Some(ActivePlaybackSource::Local) {
+                    if active_source.is_local() {
                         match local_playback.tick() {
+                            Ok(Some(LocalPlaybackTick::Progress(progress_ms))) => {
+                                let _ = self.tx.send(WorkerEvent::PlaybackProgress(progress_ms)).await;
+                            }
                             Ok(Some(LocalPlaybackTick::Snapshot(snapshot))) => {
                                 is_playing.store(snapshot.is_playing, std::sync::atomic::Ordering::SeqCst);
                                 if let Some(item) = snapshot.item.as_ref() {
@@ -828,74 +922,77 @@ impl Worker {
                                 ).await;
                             }
                             Ok(None) => {}
-                            Err(LocalPlaybackError::OutputUnavailable(message)) => {
-                                is_playing.store(false, std::sync::atomic::Ordering::SeqCst);
-                                emit_audio_output_unavailable(
-                                    &self.tx,
-                                    &self.media_tx,
-                                    local_playback.snapshot(),
-                                    message,
-                                ).await;
-                            }
-                            Err(LocalPlaybackError::Track(e)) => {
-                                active_playback_source = None;
-                                is_playing.store(false, std::sync::atomic::Ordering::SeqCst);
-                                let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                    label: "Local playback".to_string(),
-                                    message: e.to_string(),
-                                }).await;
+                            Err(error) => {
+                                if let LocalOutcome::TrackFailed = self.report_local(&mut local_playback, &is_playing, Err(error), false).await {
+                                    active_source.set(None);
+                                    is_playing.store(false, Ordering::SeqCst);
+                                }
                             }
                         }
                     } else if is_playing.load(std::sync::atomic::Ordering::SeqCst) {
                         let _ = self.tx.send(WorkerEvent::Tick).await;
                     }
                 }
-                event_opt = self.rx.recv() => {
+                finished = auth_finished(&mut auth) => {
+                    if let AuthState::Pending { deferred, .. } = std::mem::replace(&mut auth, AuthState::Idle) {
+                        replay.extend(deferred);
+                    }
+                    match finished {
+                        Some((config, Ok(client))) => {
+                            api_client = Some(api::client::EchoSpotifyClient::new(
+                                client.client.clone(),
+                                self.first_party.clone(),
+                            ));
+                            spotify_opt = Some(client);
+                            let _ = self.tx.send(WorkerEvent::AuthenticationComplete).await;
+
+                            liked_songs::spawn_sync(api_client.clone(), self.tx.clone(), false, false);
+
+                            audio::spawn_librespot_daemon(
+                                self.tx.clone(),
+                                self.spotify_mixer.clone(),
+                                self.spotify_spirc.clone(),
+                                self.spotify_session.clone(),
+                                self.spotify_output_available.clone(),
+                                is_playing.clone(),
+                                config.library.bitrate,
+                                config.library.normalisation,
+                                config.library.normalisation_pregain,
+                                config.library.volume,
+                            ).await;
+
+                            if let Some(sp) = spotify_opt.as_ref() {
+                                hydrate_library_lists(sp, self.tx.clone()).await;
+                                tokio::spawn(playback_handoff(sp.clone(), self.tx.clone(), is_playing.clone(), handoff_tx.clone(), active_source.clone()));
+                            }
+                        }
+                        failed => {
+                            let message = match failed {
+                                Some((_, Err(error))) => error.to_string(),
+                                _ => "Spotify sign-in stopped unexpectedly".to_string(),
+                            };
+                            spotify_opt = None;
+                            api_client = None;
+                            let _ = self.tx.send(WorkerEvent::SpotifyAuthenticationFailed { message }).await;
+                        }
+                    }
+                }
+                event_opt = next_event(&mut replay, &mut self.rx) => {
                     if let Some(event) = event_opt {
+                        if let AuthState::Pending { deferred, .. } = &mut auth {
+                            deferred.push_back(event);
+                            continue;
+                        }
                         match event {
-                            AppEvent::Quit => break,
                             AppEvent::StartAuth => {
                                 let config = AppConfig::load();
                                 if config.spotify_credentials.is_some() {
-                                    match SpotifyWorker::new(&config).await {
-                                        Ok(client) => {
-                                        api_client = Some(api::client::EchoSpotifyClient::new(
-                                            client.client.clone(),
-                                            self.first_party.clone(),
-                                        ));
-                                        spotify_opt = Some(client);
-                                        let _ = self.tx.send(WorkerEvent::AuthenticationComplete).await;
-
-                                        liked_songs::spawn_sync(api_client.clone(), self.tx.clone(), false, false);
-
-                                        audio::spawn_librespot_daemon(
-                                            String::new(),
-                                            audio::DEVICE_NAME.to_string(),
-                                            self.tx.clone(),
-                                            self.spotify_mixer.clone(),
-                                            self.spotify_spirc.clone(),
-                                            self.spotify_session.clone(),
-                                            self.spotify_output_available.clone(),
-                                            is_playing.clone(),
-                                            config.library.bitrate,
-                                            config.library.normalisation,
-                                            config.library.normalisation_pregain,
-                                            config.library.volume,
-                                        ).await;
-
-                                        if let Some(sp) = spotify_opt.as_ref() {
-                                            hydrate_library_lists(sp, self.tx.clone()).await;
-                                            tokio::spawn(playback_handoff(sp.clone(), self.tx.clone(), is_playing.clone(), handoff_tx.clone()));
-                                        }
-                                        }
-                                        Err(error) => {
-                                            spotify_opt = None;
-                                            api_client = None;
-                                            let _ = self.tx.send(WorkerEvent::SpotifyAuthenticationFailed {
-                                                message: error.to_string(),
-                                            }).await;
-                                        }
-                                    }
+                                    let (auth_tx, result) = tokio::sync::oneshot::channel();
+                                    auth = AuthState::Pending { result, deferred: VecDeque::new() };
+                                    tokio::spawn(async move {
+                                        let result = SpotifyWorker::new(&config).await;
+                                        let _ = auth_tx.send((config, result));
+                                    });
                                 } else {
                                     let _ = self.tx.send(WorkerEvent::SpotifyAuthenticationFailed {
                                         message: "Spotify developer credentials are not configured".to_string(),
@@ -903,23 +1000,13 @@ impl Worker {
                                 }
                             }
                             AppEvent::LoadContextTracks(context) => {
-                                let api = api_client.clone();
-                                if let Some(sp) = spotify_opt.as_ref() {
-                                    let sp = sp.clone();
-                                    let tx = self.tx.clone();
-                                    tokio::spawn(async move {
-                                        tracks::load_context_tracks(Some(&sp), api.as_ref(), context, &tx).await;
-                                    });
+                                if let Some(sp) = spotify_opt.clone() {
+                                    tracks::spawn_load(sp, api_client.clone(), context, self.tx.clone(), tracks::ContextTrackCachePolicy::UseCache);
                                 }
                             }
                             AppEvent::RefreshContextTracks(context) => {
-                                let api = api_client.clone();
-                                if let Some(sp) = spotify_opt.as_ref() {
-                                    let sp = sp.clone();
-                                    let tx = self.tx.clone();
-                                    tokio::spawn(async move {
-                                        tracks::refresh_context_tracks(Some(&sp), api.as_ref(), context, &tx).await;
-                                    });
+                                if let Some(sp) = spotify_opt.clone() {
+                                    tracks::spawn_load(sp, api_client.clone(), context, self.tx.clone(), tracks::ContextTrackCachePolicy::Refresh);
                                 }
                             }
                             AppEvent::RefreshLibraryLists => {
@@ -927,10 +1014,10 @@ impl Worker {
                                     let session = self.spotify_session.lock().clone();
                                     spawn_refresh_library_lists(sp.clone(), session, self.tx.clone());
                                 } else {
-                                    let _ = self.tx.send(WorkerEvent::HomeFeedFinished { feed: crate::home::HomeFeed::MadeForYou, range: None, success: false }).await;
+                                    let _ = self.tx.send(WorkerEvent::HomeFeedFinished(crate::home::HomeFeed::MadeForYou)).await;
                                 }
                             }
-                            AppEvent::ScanLocalLibrary(path) => {
+                            AppEvent::ScanLocalLibrary(path) | AppEvent::StartLocalLibraryAutoRefresh(path) => {
                                 match start_local_watcher(path.clone(), local_watch_tx.clone()) {
                                     Ok(watcher) => {
                                         _local_watcher = Some(watcher);
@@ -956,128 +1043,52 @@ impl Worker {
                                     }).await;
                                 }
                             }
-                            AppEvent::StartLocalLibraryAutoRefresh(path) => {
-                                match start_local_watcher(path.clone(), local_watch_tx.clone()) {
-                                    Ok(watcher) => {
-                                        _local_watcher = Some(watcher);
-                                    }
-                                    Err(e) => {
-                                        _local_watcher = None;
-                                        let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                            label: "Local watcher".to_string(),
-                                            message: e.to_string(),
-                                        }).await;
-                                    }
-                                }
-                                schedule_local_scan(path, &local_scan_tx, &mut local_scan_inflight, &mut pending_local_scan);
-                            }
                             AppEvent::PlayTrack { target, track_id, title, artist, duration_ms, image_url, album_id } => {
-                                if let PlaybackTarget::LocalTrack { track_id: _, path } = target.clone() {
-                                    let track = crate::models::Track {
-                                        explicit: false,
-                                        added_by: None,
+                                let local = match target.clone() {
+                                    PlaybackTarget::LocalTrack { track_id: _, path } => Some((vec![Track {
                                         id: track_id.clone(),
                                         source: TrackSource::Local,
                                         local_path: Some(path),
                                         name: title.clone(),
                                         artist: artist.clone(),
-                                        album: String::new(),
-                                        added_at: None,
                                         duration_ms,
                                         image_url: image_url.clone(),
                                         album_id: album_id.clone(),
-                                        artist_id: None,
-                                        artists: Vec::new(),
-                                    };
+                                        ..Default::default()
+                                    }], 0)),
+                                    PlaybackTarget::LocalContext { tracks, selected_index } => Some((tracks, selected_index)),
+                                    _ => None,
+                                };
+                                if let Some((tracks, selected_index)) = local {
                                     if let Some(ref mut sp) = spotify_opt {
                                         let _ = sp.toggle_playback(false).await;
                                     }
                                     local_playback.stop();
-                                    match local_playback.play_context(vec![track], 0) {
-                                        Ok(snapshot) => {
-                                            active_playback_source = Some(ActivePlaybackSource::Local);
-                                            is_playing.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    let result = local_playback.play_context(tracks, selected_index);
+                                    match self.report_local(&mut local_playback, &is_playing, result, true).await {
+                                        LocalOutcome::Played(_) | LocalOutcome::OutputUnavailable => {
+                                            active_source.set(Some(ActivePlaybackSource::Local));
                                             current_track_id = Some(track_id);
-                                            emit_local_snapshot(&self.tx, &self.media_tx, snapshot, true).await;
-                                            emit_audio_output_recovered(&self.tx).await;
                                         }
-                                        Err(LocalPlaybackError::OutputUnavailable(message)) => {
-                                            active_playback_source = Some(ActivePlaybackSource::Local);
-                                            is_playing.store(false, std::sync::atomic::Ordering::SeqCst);
-                                            current_track_id = Some(track_id);
-                                            emit_audio_output_unavailable(
-                                                &self.tx,
-                                                &self.media_tx,
-                                                local_playback.snapshot(),
-                                                message,
-                                            ).await;
-                                        }
-                                        Err(LocalPlaybackError::Track(e)) => {
-                                            active_playback_source = None;
-                                            let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                                label: "Local playback".to_string(),
-                                                message: e.to_string(),
-                                            }).await;
-                                        }
-                                    }
-                                    continue;
-                                }
-
-                                if let PlaybackTarget::LocalContext { tracks, selected_index } = target.clone() {
-                                    if let Some(ref mut sp) = spotify_opt {
-                                        let _ = sp.toggle_playback(false).await;
-                                    }
-                                    local_playback.stop();
-                                    match local_playback.play_context(tracks, selected_index) {
-                                        Ok(snapshot) => {
-                                            active_playback_source = Some(ActivePlaybackSource::Local);
-                                            is_playing.store(true, std::sync::atomic::Ordering::SeqCst);
-                                            current_track_id = Some(track_id);
-                                            emit_local_snapshot(&self.tx, &self.media_tx, snapshot, true).await;
-                                            emit_audio_output_recovered(&self.tx).await;
-                                        }
-                                        Err(LocalPlaybackError::OutputUnavailable(message)) => {
-                                            active_playback_source = Some(ActivePlaybackSource::Local);
-                                            is_playing.store(false, std::sync::atomic::Ordering::SeqCst);
-                                            current_track_id = Some(track_id);
-                                            emit_audio_output_unavailable(
-                                                &self.tx,
-                                                &self.media_tx,
-                                                local_playback.snapshot(),
-                                                message,
-                                            ).await;
-                                        }
-                                        Err(LocalPlaybackError::Track(e)) => {
-                                            active_playback_source = None;
-                                            let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                                label: "Local playback".to_string(),
-                                                message: e.to_string(),
-                                            }).await;
-                                        }
+                                        LocalOutcome::TrackFailed => active_source.set(None),
                                     }
                                     continue;
                                 }
 
                                 if let Some(ref mut sp) = spotify_opt {
-                                    let now = Instant::now();
-                                    let debounce_key = PlayDebounceKey::PlayTrack(track_id.clone());
-                                    if let Some((ref last_key, ref last_time)) = self.play_debounce
-                                        && *last_key == debounce_key
-                                            && now.duration_since(*last_time) < PLAY_DEBOUNCE
-                                        {
-                                            continue;
-                                        }
-                                    self.play_debounce = Some((debounce_key, now));
+                                    if self.play_debounced(PlayDebounceKey::PlayTrack(track_id.clone())) {
+                                        continue;
+                                    }
 
                                     let _guard = PlayGuard::try_acquire(&self.play_in_flight);
                                     if _guard.is_none() {
                                         continue;
                                     }
 
-                                    if active_playback_source == Some(ActivePlaybackSource::Local) {
+                                    if active_source.is_local() {
                                         local_playback.stop();
                                     }
-                                    active_playback_source = Some(ActivePlaybackSource::Spotify);
+                                    active_source.set(Some(ActivePlaybackSource::Spotify));
                                     let play_result = match &target {
                                         PlaybackTarget::SpotifyContext { context_id, is_album } => {
                                             sp.play_track(context_id, &track_id, *is_album).await
@@ -1143,25 +1154,19 @@ impl Worker {
                             }
                             AppEvent::PlayContext { context_id, is_album, current_track_id: ui_current_track_id } => {
                                 if let Some(ref mut sp) = spotify_opt {
-                                    let now = Instant::now();
-                                    let debounce_key = PlayDebounceKey::PlayContext(context_id.clone());
-                                    if let Some((ref last_key, ref last_time)) = self.play_debounce
-                                        && *last_key == debounce_key
-                                            && now.duration_since(*last_time) < PLAY_DEBOUNCE
-                                        {
-                                            continue;
-                                        }
-                                    self.play_debounce = Some((debounce_key, now));
+                                    if self.play_debounced(PlayDebounceKey::PlayContext(context_id.clone())) {
+                                        continue;
+                                    }
 
                                     let _guard = PlayGuard::try_acquire(&self.play_in_flight);
                                     if _guard.is_none() {
                                         continue;
                                     }
 
-                                    if active_playback_source == Some(ActivePlaybackSource::Local) {
+                                    if active_source.is_local() {
                                         local_playback.stop();
                                     }
-                                    active_playback_source = Some(ActivePlaybackSource::Spotify);
+                                    active_source.set(Some(ActivePlaybackSource::Spotify));
                                     match sp.play_context(&context_id, is_album).await {
                                         Ok(_) => {
                                             is_playing.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1175,7 +1180,7 @@ impl Worker {
                                             // the now-playing item. The UI's track id is the
                                             // sync's reference for spotting the real change; the
                                             // worker-local id can be stale after context plays.
-                                            Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), ui_current_track_id.or_else(|| current_track_id.clone()), true, self.spotify_output_available.clone());
+                                            Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), ui_current_track_id.or_else(|| current_track_id.clone()), true, self.spotify_output_available.clone(), active_source.clone());
                                             // Backstop: pull the next periodic poll forward so
                                             // that even if the sync above exhausts its budget on
                                             // a slow /me/player, the bar is corrected in ~12s
@@ -1195,13 +1200,13 @@ impl Worker {
                             AppEvent::PlayArtist { artist_id, current_track_id: ui_current_track_id } => {
                                 if let Some(sp) = spotify_opt.as_mut() {
                                     let Some(_guard) = PlayGuard::try_acquire(&self.play_in_flight) else { continue; };
-                                    if active_playback_source == Some(ActivePlaybackSource::Local) { local_playback.stop(); }
-                                    active_playback_source = Some(ActivePlaybackSource::Spotify);
+                                    if active_source.is_local() { local_playback.stop(); }
+                                    active_source.set(Some(ActivePlaybackSource::Spotify));
                                     match sp.play_artist_context(&artist_id).await {
                                         Ok(()) => {
                                             is_playing.store(true, Ordering::SeqCst);
                                             if self.spotify_output_available.load(Ordering::SeqCst) { emit_audio_output_recovered(&self.tx).await; }
-                                            Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), ui_current_track_id.or_else(|| current_track_id.clone()), true, self.spotify_output_available.clone());
+                                            Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), ui_current_track_id.or_else(|| current_track_id.clone()), true, self.spotify_output_available.clone(), active_source.clone());
                                             sync_interval.reset_after(std::time::Duration::from_secs(12));
                                         }
                                         Err(error) => {
@@ -1211,44 +1216,18 @@ impl Worker {
                                 }
                             }
                             AppEvent::TogglePlayback(playing) => {
-                                if active_playback_source == Some(ActivePlaybackSource::Local) {
-                                    match local_playback.toggle_playback(playing) {
-                                        Ok(snapshot) => {
-                                            is_playing.store(playing, std::sync::atomic::Ordering::SeqCst);
-                                            emit_local_snapshot(&self.tx, &self.media_tx, snapshot, false).await;
-                                            if playing {
-                                                emit_audio_output_recovered(&self.tx).await;
-                                            }
-                                        }
-                                        Err(LocalPlaybackError::OutputUnavailable(message)) => {
-                                            is_playing.store(false, std::sync::atomic::Ordering::SeqCst);
-                                            emit_audio_output_unavailable(
-                                                &self.tx,
-                                                &self.media_tx,
-                                                local_playback.snapshot(),
-                                                message,
-                                            ).await;
-                                        }
-                                        Err(LocalPlaybackError::Track(error)) => {
-                                            is_playing.store(false, std::sync::atomic::Ordering::SeqCst);
-                                            let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                                label: "Local playback".to_string(),
-                                                message: error.to_string(),
-                                            }).await;
-                                        }
+                                if active_source.is_local() {
+                                    let result = local_playback.toggle_playback(playing);
+                                    if let LocalOutcome::TrackFailed = self.report_local(&mut local_playback, &is_playing, result, false).await {
+                                        is_playing.store(false, Ordering::SeqCst);
                                     }
                                 } else if let Some(ref mut sp) = spotify_opt {
-                                    let now = Instant::now();
-                                    if let Some((ref last_key, ref last_time)) = self.play_debounce
-                                        && matches!(last_key, PlayDebounceKey::TogglePlayback)
-                                            && now.duration_since(*last_time) < PLAY_DEBOUNCE
-                                        {
-                                            let _ = self.tx.send(WorkerEvent::PlaybackControlState {
-                                                is_playing: !playing,
-                                            }).await;
-                                            continue;
-                                        }
-                                    self.play_debounce = Some((PlayDebounceKey::TogglePlayback, now));
+                                    if self.play_debounced(PlayDebounceKey::TogglePlayback) {
+                                        let _ = self.tx.send(WorkerEvent::PlaybackControlState {
+                                            is_playing: !playing,
+                                        }).await;
+                                        continue;
+                                    }
 
                                     let _guard = if playing {
                                         let g = PlayGuard::try_acquire(&self.play_in_flight);
@@ -1274,27 +1253,22 @@ impl Worker {
                                 sleep_deadline = duration.map(|d| tokio::time::Instant::now() + d);
                             }
                             AppEvent::ToggleShuffle(is_shuffled) => {
-                                if active_playback_source == Some(ActivePlaybackSource::Local) {
+                                if active_source.is_local() {
                                     emit_local_snapshot(&self.tx, &self.media_tx, local_playback.set_shuffle(is_shuffled), false).await;
                                 } else if let Some(ref mut sp) = spotify_opt {
                                     let _ = sp.toggle_shuffle(is_shuffled).await;
                                 }
                             }
                             AppEvent::SetRepeatMode(mode) => {
-                                if active_playback_source == Some(ActivePlaybackSource::Local) {
+                                if active_source.is_local() {
                                     let snapshot = local_playback.set_repeat_mode(RepeatMode::from_label(&mode));
                                     emit_local_snapshot(&self.tx, &self.media_tx, snapshot, false).await;
                                 } else if let Some(ref mut sp) = spotify_opt {
-                                    let state = match mode.as_str() {
-                                        "Track" => rspotify::model::RepeatState::Track,
-                                        "Context" => rspotify::model::RepeatState::Context,
-                                        _ => rspotify::model::RepeatState::Off,
-                                    };
-                                    let _ = sp.set_repeat_mode(state).await;
+                                    let _ = sp.set_repeat_mode(repeat_state(&mode)).await;
                                 }
                             }
                             AppEvent::SetVolume(vol) => {
-                                if active_playback_source == Some(ActivePlaybackSource::Local) {
+                                if active_source.is_local() {
                                     let snapshot = local_playback.set_volume(u32::from(vol));
                                     emit_local_snapshot(&self.tx, &self.media_tx, snapshot, false).await;
                                 } else {
@@ -1309,7 +1283,7 @@ impl Worker {
                                 }
                             }
                             AppEvent::SeekTo(progress_ms) => {
-                                if active_playback_source == Some(ActivePlaybackSource::Local) {
+                                if active_source.is_local() {
                                     match local_playback.seek_to(progress_ms) {
                                         Ok(snapshot) => {
                                             emit_local_snapshot(&self.tx, &self.media_tx, snapshot, false).await;
@@ -1331,99 +1305,68 @@ impl Worker {
                                 }
                             }
                             AppEvent::NextTrack { current_track_id: ui_current_track_id } => {
-                                if active_playback_source == Some(ActivePlaybackSource::Local) {
-                                    match local_playback.next_track() {
-                                        Ok(snapshot) => {
-                                            is_playing.store(snapshot.is_playing, std::sync::atomic::Ordering::SeqCst);
-                                            if let Some(item) = snapshot.item.as_ref() {
-                                                current_track_id = Some(item.id.clone());
-                                            }
-                                            emit_local_snapshot(&self.tx, &self.media_tx, snapshot, true).await;
-                                            emit_audio_output_recovered(&self.tx).await;
-                                        }
-                                        Err(LocalPlaybackError::OutputUnavailable(message)) => {
-                                            is_playing.store(false, std::sync::atomic::Ordering::SeqCst);
-                                            emit_audio_output_unavailable(
-                                                &self.tx,
-                                                &self.media_tx,
-                                                local_playback.snapshot(),
-                                                message,
-                                            ).await;
-                                        }
-                                        Err(LocalPlaybackError::Track(e)) => {
-                                            let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                                label: "Local playback".to_string(),
-                                                message: e.to_string(),
-                                            }).await;
-                                        }
+                                if active_source.is_local() {
+                                    let result = local_playback.next_track();
+                                    if let LocalOutcome::Played(Some(id)) = self.report_local(&mut local_playback, &is_playing, result, true).await {
+                                        current_track_id = Some(id);
                                     }
                                 } else if let Some(ref mut sp) = spotify_opt {
+                                    settle(&mut queue_task).await;
                                     let _ = sp.next_track().await;
                                     is_playing.store(true, std::sync::atomic::Ordering::SeqCst);
                                     let previous_track_id = ui_current_track_id.or_else(|| current_track_id.clone());
-                                    Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), previous_track_id, false, self.spotify_output_available.clone());
+                                    Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), previous_track_id, false, self.spotify_output_available.clone(), active_source.clone());
                                 }
                             }
                             AppEvent::PreviousTrack { current_track_id: ui_current_track_id } => {
-                                if active_playback_source == Some(ActivePlaybackSource::Local) {
-                                    match local_playback.previous() {
-                                        Ok(snapshot) => {
-                                            is_playing.store(snapshot.is_playing, std::sync::atomic::Ordering::SeqCst);
-                                            if let Some(item) = snapshot.item.as_ref() {
-                                                current_track_id = Some(item.id.clone());
-                                            }
-                                            emit_local_snapshot(&self.tx, &self.media_tx, snapshot, true).await;
-                                            emit_audio_output_recovered(&self.tx).await;
-                                        }
-                                        Err(LocalPlaybackError::OutputUnavailable(message)) => {
-                                            is_playing.store(false, std::sync::atomic::Ordering::SeqCst);
-                                            emit_audio_output_unavailable(
-                                                &self.tx,
-                                                &self.media_tx,
-                                                local_playback.snapshot(),
-                                                message,
-                                            ).await;
-                                        }
-                                        Err(LocalPlaybackError::Track(e)) => {
-                                            let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                                label: "Local playback".to_string(),
-                                                message: e.to_string(),
-                                            }).await;
-                                        }
+                                if active_source.is_local() {
+                                    let result = local_playback.previous();
+                                    if let LocalOutcome::Played(Some(id)) = self.report_local(&mut local_playback, &is_playing, result, true).await {
+                                        current_track_id = Some(id);
                                     }
                                 } else if let Some(ref mut sp) = spotify_opt {
+                                    settle(&mut queue_task).await;
                                     let _ = sp.previous_track().await;
                                     is_playing.store(true, std::sync::atomic::Ordering::SeqCst);
                                     let previous_track_id = ui_current_track_id.or_else(|| current_track_id.clone());
-                                    Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), previous_track_id, true, self.spotify_output_available.clone());
+                                    Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), previous_track_id, true, self.spotify_output_available.clone(), active_source.clone());
                                 }
                             }
                             AppEvent::LoadTrackMetadata(tid) => {
-                                if let Some(ref mut sp) = spotify_opt
-                                    && let Ok((title, artist, image_url)) = sp.get_track_metadata(&tid).await {
-                                        let _ = self.tx.send(WorkerEvent::TrackMetadataLoaded { track_id: tid, title, artist, image_url }).await;
-                                    }
-                            }
-                            AppEvent::GlobalSearch(query) => {
-                                let local_results = AppConfig::load_local_library().search(&query);
-                                if let Some(ref mut sp) = spotify_opt {
-                                    match sp.search_catalog(&query).await {
-                                        Ok(results) => {
-                                            let _ = self.tx.send(WorkerEvent::SearchResultsLoaded(
-                                                merged_search_results(Some(results), local_results),
-                                            )).await;
+                                if let Some(sp) = spotify_opt.clone() {
+                                    let tx = self.tx.clone();
+                                    tokio::spawn(async move {
+                                        if let Ok((title, artist, image_url)) = sp.get_track_metadata(&tid).await {
+                                            let _ = tx.send(WorkerEvent::TrackMetadataLoaded { track_id: tid, title, artist, image_url }).await;
                                         }
-                                        Err(e) => {
-                                            let _ = std::fs::write(crate::config::debug_log_path("echo-debug-search.log"), format!("Search error: {:?}", e));
-                                            let _ = self.tx.send(WorkerEvent::SearchResultsLoaded(local_results)).await;
-                                        }
-                                    }
-                                } else {
-                                    let _ = self.tx.send(WorkerEvent::SearchResultsLoaded(local_results)).await;
+                                    });
                                 }
                             }
+                            AppEvent::GlobalSearch(query) => {
+                                // Latest wins: a slow earlier search must not land over a newer
+                                // one's results.
+                                if let Some(task) = search_task.take() {
+                                    task.abort();
+                                }
+                                let sp = spotify_opt.clone();
+                                let tx = self.tx.clone();
+                                search_task = Some(tokio::spawn(async move {
+                                    let local_results = AppConfig::load_local_library().search(&query);
+                                    let results = match sp {
+                                        Some(sp) => match sp.search_catalog(&query).await {
+                                            Ok(results) => merged_search_results(Some(results), local_results),
+                                            Err(e) => {
+                                                let _ = std::fs::write(crate::config::debug_log_path("echo-debug-search.log"), format!("Search error: {:?}", e));
+                                                local_results
+                                            }
+                                        },
+                                        None => local_results,
+                                    };
+                                    let _ = tx.send(WorkerEvent::SearchResultsLoaded(results)).await;
+                                }));
+                            }
                             AppEvent::AddToQueue(track_ids) => {
-                                if active_playback_source == Some(ActivePlaybackSource::Local) {
+                                if active_source.is_local() {
                                     if track_ids.iter().any(|id| !id.starts_with("local:")) {
                                         let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
                                             label: "Local queue".to_string(),
@@ -1449,9 +1392,12 @@ impl Worker {
                                         label: "Spotify queue".to_string(),
                                         message: "local tracks can only be queued while local playback is active".to_string(),
                                     }).await;
-                                } else if let Some(ref sp) = spotify_opt {
-                                    let _ = sp.add_to_queue(track_ids.clone()).await;
-                                    let _ = self.tx.send(WorkerEvent::TracksQueued(track_ids)).await;
+                                } else if let Some(sp) = spotify_opt.clone() {
+                                    let tx = self.tx.clone();
+                                    chain(&mut queue_task, async move {
+                                        let _ = sp.add_to_queue(track_ids.clone()).await;
+                                        let _ = tx.send(WorkerEvent::TracksQueued(track_ids)).await;
+                                    });
                                 }
                             }
                             AppEvent::AddTracksToPlaylist(..) | AppEvent::InsertTracksInPlaylist { .. } => {
@@ -1483,11 +1429,15 @@ impl Worker {
                                         label: "Spotify playlist".to_string(),
                                         message: "local tracks cannot be added to Spotify playlists".to_string(),
                                     }).await;
-                                } else if let Some(ref sp) = spotify_opt {
+                                } else if let Some(sp) = spotify_opt.clone() {
                                     use rspotify::prelude::OAuthClient;
                                     use rspotify::model::{PlaylistId, PlayableId, TrackId};
 
-                                    if let Ok(pid) = PlaylistId::from_id(&playlist_id) {
+                                    let tx = self.tx.clone();
+                                    chain(&mut library_task, async move {
+                                        let Ok(pid) = PlaylistId::from_id(&playlist_id) else {
+                                            return;
+                                        };
                                         let mut items = Vec::new();
                                         for track in &track_ids {
                                             if let Ok(id) = TrackId::from_id(&track.id) {
@@ -1501,14 +1451,11 @@ impl Worker {
                                             } else {
                                                 invalidate_playlist_context_cache(&playlist_id);
                                                 // Trigger a refresh of the playlists to show the new tracks count
-                                                if let Ok(playlists) = sp.fetch_playlists().await {
-                                                    save_playlists_cache(playlists.clone());
-                                                    let _ = self.tx.send(WorkerEvent::PlaylistsLoaded(playlists)).await;
-                                                }
-                                                let _ = self.tx.send(WorkerEvent::ForceContextRefresh).await;
+                                                let _ = publish_playlists(&sp, &tx).await;
+                                                let _ = tx.send(WorkerEvent::ForceContextRefresh).await;
                                             }
                                         }
-                                    }
+                                    });
                                 }
                             }
                             AppEvent::RemoveTracksFromPlaylist(playlist_id, track_ids) => {
@@ -1524,11 +1471,15 @@ impl Worker {
                                         let _ = AppConfig::save_local_playlists(&local_playlists);
                                         let _ = self.tx.send(WorkerEvent::LocalPlaylistsLoaded(local_playlists)).await;
                                     }
-                                } else if let Some(ref sp) = spotify_opt {
+                                } else if let Some(sp) = spotify_opt.clone() {
                                     use rspotify::prelude::OAuthClient;
                                     use rspotify::model::{PlaylistId, PlayableId, TrackId};
 
-                                    if let Ok(pid) = PlaylistId::from_id(&playlist_id) {
+                                    let tx = self.tx.clone();
+                                    chain(&mut library_task, async move {
+                                        let Ok(pid) = PlaylistId::from_id(&playlist_id) else {
+                                            return;
+                                        };
                                         let mut items = Vec::new();
                                         for t_id in &track_ids {
                                             if let Ok(id) = TrackId::from_id(t_id) {
@@ -1542,18 +1493,15 @@ impl Worker {
                                             if res.is_ok() {
                                                 let _ = std::fs::write(crate::config::debug_log_path("echo-debug-remove-success.log"), "Remove succeeded API call");
                                                 invalidate_playlist_context_cache(&playlist_id);
-                                                if let Ok(playlists) = sp.fetch_playlists().await {
-                                                    save_playlists_cache(playlists.clone());
-                                                    let _ = self.tx.send(WorkerEvent::PlaylistsLoaded(playlists)).await;
-                                                }
-                                                let _ = self.tx.send(WorkerEvent::ForceContextRefresh).await;
+                                                let _ = publish_playlists(&sp, &tx).await;
+                                                let _ = tx.send(WorkerEvent::ForceContextRefresh).await;
                                             } else if let Err(e) = res {
                                                 let _ = std::fs::write(crate::config::debug_log_path("echo-debug-remove-err.log"), format!("Remove error API: {:?}", e));
                                             }
                                         } else {
                                             let _ = std::fs::write(crate::config::debug_log_path("echo-debug-remove.log"), format!("No items parsed! track_ids: {:?}", track_ids));
                                         }
-                                    }
+                                    });
                                 }
                             }
                             AppEvent::MoveTrack { playlist_id, track_id, from, to } => {
@@ -1571,11 +1519,15 @@ impl Worker {
                                             let _ = self.tx.send(WorkerEvent::LocalPlaylistsLoaded(local_playlists)).await;
                                         }
                                     }
-                                } else if let Some(ref sp) = spotify_opt {
+                                } else if let Some(sp) = spotify_opt.clone() {
                                     use rspotify::prelude::OAuthClient;
                                     use rspotify::model::PlaylistId;
 
-                                    if let Ok(pid) = PlaylistId::from_id(&playlist_id) {
+                                    let tx = self.tx.clone();
+                                    chain(&mut library_task, async move {
+                                        let Ok(pid) = PlaylistId::from_id(&playlist_id) else {
+                                            return;
+                                        };
                                         let res = sp.client.playlist_reorder_items(
                                             pid,
                                             Some(from as i32),
@@ -1591,15 +1543,15 @@ impl Worker {
                                             }
                                             Err(e) => {
                                                 let _ = std::fs::write(crate::config::debug_log_path("echo-debug-reorder-err.log"), format!("Reorder error: {:?}", e));
-                                                let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
+                                                let _ = tx.send(WorkerEvent::ApiRequestFailed {
                                                     label: "Reorder".to_string(),
                                                     message: errors::api_request_error_message(&e.into()),
                                                 }).await;
                                                 invalidate_playlist_context_cache(&playlist_id);
-                                                let _ = self.tx.send(WorkerEvent::ForceContextRefresh).await;
+                                                let _ = tx.send(WorkerEvent::ForceContextRefresh).await;
                                             }
                                         }
-                                    }
+                                    });
                                 }
                             }
                             AppEvent::CreatePlaylist(name) => {
@@ -1607,8 +1559,6 @@ impl Worker {
                                     let client = sp.client.clone();
                                     let tx = self.tx.clone();
                                     tokio::spawn(async move {
-                                        use rspotify::prelude::Id;
-
                                         let mut created = false;
 
                                         // 1. Try standard current_user approach first
@@ -1651,30 +1601,7 @@ impl Worker {
                                             }
 
                                         if created {
-                                            // Refresh playlists
-                                            let page_res = client.current_user_playlists_manual(None, None).await;
-                                            if let Ok(page) = page_res {
-                                                let mut out = Vec::new();
-                                                for p in page.items {
-                                                    let owner = p.owner.display_name.clone().unwrap_or_else(|| p.owner.id.id().to_string());
-                                                    let owner_id = p.owner.id.id().to_string();
-                                                    out.push(crate::models::Playlist {
-                                                        description: None,
-                                                        public: p.public,
-                                                        collaborative: p.collaborative,
-                                                        track_count: Some(p.items.total),
-                                                        snapshot_id: Some(p.snapshot_id),
-                                                        id: p.id.id().to_string(),
-                                                        name: p.name,
-                                                        owner,
-                                                        owner_id,
-                                                        image_url: p.images.first().map(|i| i.url.clone()),
-                                                        thumb_url: p.images.last().map(|i| i.url.clone()),
-                                                    });
-                                                }
-                                                save_playlists_cache(out.clone());
-                                                let _ = tx.send(WorkerEvent::PlaylistsLoaded(out)).await;
-                                            }
+                                            let _ = publish_playlists(&SpotifyWorker::from_client(client), &tx).await;
                                         }
                                     });
                                 }
@@ -1707,20 +1634,23 @@ impl Worker {
                                         let _ = AppConfig::save_local_playlists(&local_playlists);
                                         let _ = self.tx.send(WorkerEvent::LocalPlaylistsLoaded(local_playlists)).await;
                                     }
-                                } else if let Some(ref sp) = spotify_opt
-                                    && let Ok(pid) = rspotify::model::PlaylistId::from_id(&playlist_id) {
-                                        let res = sp.client.playlist_change_detail(
-                                            pid,
-                                            Some(&new_name),
-                                            None,
-                                            None,
-                                            None,
-                                        ).await;
-                                        if res.is_ok()
-                                            && let Ok(playlists) = sp.fetch_playlists().await {
-                                                save_playlists_cache(playlists.clone());
-                                                let _ = self.tx.send(WorkerEvent::PlaylistsLoaded(playlists)).await;
+                                } else if let Some(sp) = spotify_opt.clone() {
+                                        let tx = self.tx.clone();
+                                        chain(&mut library_task, async move {
+                                            let Ok(pid) = rspotify::model::PlaylistId::from_id(&playlist_id) else {
+                                                return;
+                                            };
+                                            let res = sp.client.playlist_change_detail(
+                                                pid,
+                                                Some(&new_name),
+                                                None,
+                                                None,
+                                                None,
+                                            ).await;
+                                            if res.is_ok() {
+                                                let _ = publish_playlists(&sp, &tx).await;
                                             }
+                                        });
                                     }
                             }
                             AppEvent::DeletePlaylists(playlist_ids) => {
@@ -1731,44 +1661,45 @@ impl Worker {
                                     let _ = AppConfig::save_local_playlists(&local_playlists);
                                     let _ = self.tx.send(WorkerEvent::LocalPlaylistsLoaded(local_playlists)).await;
                                 }
-                                if let Some(ref sp) = spotify_opt {
-                                    for id_str in playlist_ids.iter().filter(|id| !id.starts_with("local-playlist:")) {
-                                        if let Ok(pid) = rspotify::model::PlaylistId::from_id(id_str) {
-                                            let _ = sp.client.library_remove([rspotify::model::LibraryId::Playlist(pid)]).await;
-                                            invalidate_playlist_context_cache(id_str);
+                                if let Some(sp) = spotify_opt.clone() {
+                                    let tx = self.tx.clone();
+                                    chain(&mut library_task, async move {
+                                        for id_str in playlist_ids.iter().filter(|id| !id.starts_with("local-playlist:")) {
+                                            if let Ok(pid) = rspotify::model::PlaylistId::from_id(id_str) {
+                                                let _ = sp.client.library_remove([rspotify::model::LibraryId::Playlist(pid)]).await;
+                                                invalidate_playlist_context_cache(id_str);
+                                            }
                                         }
-                                    }
-                                    if let Ok(playlists) = sp.fetch_playlists().await {
-                                        save_playlists_cache(playlists.clone());
-                                        let _ = self.tx.send(WorkerEvent::PlaylistsLoaded(playlists)).await;
-                                    }
+                                        let _ = publish_playlists(&sp, &tx).await;
+                                    });
                                 }
                             }
                             AppEvent::SaveAlbums(album_ids) => {
-                                if let Some(ref sp) = spotify_opt {
-                                    let ids: Vec<_> = album_ids.iter().filter_map(|id_str| rspotify::model::AlbumId::from_id(id_str).ok().map(rspotify::model::LibraryId::Album)).collect();
-                                    if !ids.is_empty() {
-                                        let _ = sp.client.library_add(ids).await;
-                                        if let Ok(albums) = sp.fetch_albums().await {
-                                            save_saved_albums_cache(albums.clone());
-                                            let _ = self.tx.send(WorkerEvent::AlbumsLoaded(albums)).await;
+                                if let Some(sp) = spotify_opt.clone() {
+                                    let tx = self.tx.clone();
+                                    chain(&mut library_task, async move {
+                                        let ids: Vec<_> = album_ids.iter().filter_map(|id_str| rspotify::model::AlbumId::from_id(id_str).ok().map(rspotify::model::LibraryId::Album)).collect();
+                                        if !ids.is_empty() {
+                                            let _ = sp.client.library_add(ids).await;
+                                            publish_albums(&sp, &tx).await;
                                         }
-                                    }
+                                    });
                                 }
                             }
                             AppEvent::RemoveAlbums(album_ids) => {
-                                if let Some(ref sp) = spotify_opt {
-                                    let ids: Vec<_> = album_ids.iter().filter_map(|id_str| rspotify::model::AlbumId::from_id(id_str).ok().map(rspotify::model::LibraryId::Album)).collect();
-                                    if !ids.is_empty() {
-                                        let _ = sp.client.library_remove(ids).await;
-                                        if let Ok(albums) = sp.fetch_albums().await {
-                                            save_saved_albums_cache(albums.clone());
-                                            let _ = self.tx.send(WorkerEvent::AlbumsLoaded(albums)).await;
+                                if let Some(sp) = spotify_opt.clone() {
+                                    let tx = self.tx.clone();
+                                    chain(&mut library_task, async move {
+                                        let ids: Vec<_> = album_ids.iter().filter_map(|id_str| rspotify::model::AlbumId::from_id(id_str).ok().map(rspotify::model::LibraryId::Album)).collect();
+                                        if !ids.is_empty() {
+                                            let _ = sp.client.library_remove(ids).await;
+                                            publish_albums(&sp, &tx).await;
                                         }
-                                    }
+                                    });
                                 }
                             }
                             AppEvent::ClearQueue => {
+                                settle(&mut queue_task).await;
                                 let cleared = self
                                     .spotify_spirc
                                     .lock()
@@ -1782,17 +1713,22 @@ impl Worker {
                                 }
                             }
                             AppEvent::FetchQueue => {
-                                if active_playback_source == Some(ActivePlaybackSource::Local) {
+                                if active_source.is_local() {
                                     let _ = self.tx.send(WorkerEvent::QueueLoaded(local_playback.snapshot().queue)).await;
-                                } else if let Some(ref sp) = spotify_opt {
-                                    match sp.fetch_queue().await {
-                                        Ok(tracks) => {
-                                            let _ = self.tx.send(WorkerEvent::QueueLoaded(tracks)).await;
-                                        }
-                                        Err(e) => {
-                                            let _ = std::fs::write(crate::config::debug_log_path("echo-debug-queue.log"), format!("Queue error: {:?}", e));
-                                        }
+                                } else if let Some(sp) = spotify_opt.clone() {
+                                    // Latest wins, and a Spotify queue never replaces the local one.
+                                    if let Some(task) = queue_fetch_task.take() {
+                                        task.abort();
                                     }
+                                    let tx = self.tx.clone();
+                                    let active_source = active_source.clone();
+                                    queue_fetch_task = Some(tokio::spawn(async move {
+                                        if let Ok(tracks) = sp.fetch_queue().await
+                                            && !active_source.is_local()
+                                        {
+                                            let _ = tx.send(WorkerEvent::QueueLoaded(tracks)).await;
+                                        }
+                                    }));
                                 }
                             }
                             AppEvent::FetchLyrics(request) => {
@@ -1823,7 +1759,7 @@ impl Worker {
                                 if let Some(ref sp) = spotify_opt {
                                     let _ = sp.transfer_playback(&device_id).await;
                                     // Trigger a full context sync so UI updates its active device quickly
-                                    Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), current_track_id.clone(), true, self.spotify_output_available.clone());
+                                    Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), current_track_id.clone(), true, self.spotify_output_available.clone(), active_source.clone());
                                 }
                             }
                             AppEvent::ToggleTrackLike(track_id, like) => {
@@ -1872,11 +1808,8 @@ impl Worker {
                             }
                             AppEvent::ForcePlaybackSync => {
                                 if let Some(ref sp) = spotify_opt {
-                                    Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), current_track_id.clone(), true, self.spotify_output_available.clone());
+                                    Self::spawn_playback_sync(sp.client.clone(), self.tx.clone(), sync_inflight.clone(), current_track_id.clone(), true, self.spotify_output_available.clone(), active_source.clone());
                                 }
-                            }
-                            AppEvent::CancelArtistPageLoad => {
-                                artist_page::cancel_pending_artist_page(&self.artist_page_generation);
                             }
                             AppEvent::FetchTopTracks { range } => {
                                 browse::spawn_top_tracks(api_client.clone(), self.tx.clone(), range);
@@ -1928,15 +1861,18 @@ impl Worker {
                                     self.tx.clone(),
                                     artist_id,
                                     filter,
+                                    api::client::ArtistAlbumsCachePolicy::UseCache,
                                     more,
                                 );
                             }
                             AppEvent::RefreshArtistAlbums { artist_id, filter } => {
-                                artist_page::spawn_refresh_artist_albums(
+                                artist_page::spawn_load_artist_albums(
                                     api_client.as_ref(),
                                     self.tx.clone(),
                                     artist_id,
                                     filter,
+                                    api::client::ArtistAlbumsCachePolicy::Refresh,
+                                    false,
                                 );
                             }
                             _ => {}
@@ -2004,6 +1940,56 @@ mod tests {
         // A shorter budget than Spotify's /me/player propagation window re-introduces the
         // stale now-playing bar; keep at least ~5s of total retry sleep.
         assert!(total >= std::time::Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn chained_tasks_run_in_the_order_issued_whatever_each_takes() {
+        let order = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let mut slot = None;
+        for (index, delay_ms) in [(0, 30), (1, 0), (2, 10)] {
+            let order = order.clone();
+            chain(&mut slot, async move {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                order.lock().push(index);
+            });
+        }
+        settle(&mut slot).await;
+        assert!(slot.is_none());
+        assert_eq!(*order.lock(), [0, 1, 2]);
+    }
+
+    #[tokio::test]
+    async fn commands_deferred_during_sign_in_run_before_newer_ones() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tx.send(AppEvent::FetchQueue).unwrap();
+        let mut replay = VecDeque::from([AppEvent::RescanLocalLibrary, AppEvent::ClearQueue]);
+        assert!(matches!(
+            next_event(&mut replay, &mut rx).await,
+            Some(AppEvent::RescanLocalLibrary)
+        ));
+        assert!(matches!(
+            next_event(&mut replay, &mut rx).await,
+            Some(AppEvent::ClearQueue)
+        ));
+        assert!(matches!(
+            next_event(&mut replay, &mut rx).await,
+            Some(AppEvent::FetchQueue)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_whose_task_died_still_finishes_and_idle_never_does() {
+        let (auth_tx, result) = tokio::sync::oneshot::channel();
+        let mut auth = AuthState::Pending {
+            result,
+            deferred: VecDeque::new(),
+        };
+        drop(auth_tx);
+        assert!(auth_finished(&mut auth).await.is_none());
+
+        let mut idle = AuthState::Idle;
+        let waited = tokio::time::timeout(Duration::from_millis(10), auth_finished(&mut idle));
+        assert!(waited.await.is_err());
     }
 
     #[test]
@@ -2120,18 +2106,8 @@ mod tests {
     }
 
     #[test]
-    fn sync_interval_playing_is_30_seconds() {
-        assert_eq!(
-            sync_interval_duration(true),
-            std::time::Duration::from_secs(30)
-        );
-    }
-
-    #[test]
-    fn sync_interval_paused_is_5_minutes() {
-        assert_eq!(
-            sync_interval_duration(false),
-            std::time::Duration::from_secs(300)
-        );
+    fn sync_interval_is_30_seconds_playing_and_5_minutes_paused() {
+        assert_eq!(sync_interval_duration(true), Duration::from_secs(30));
+        assert_eq!(sync_interval_duration(false), Duration::from_secs(300));
     }
 }

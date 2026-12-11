@@ -62,9 +62,25 @@ pub(crate) fn recent_history(value: &serde_json::Value) -> crate::home::RecentHi
     result
 }
 
+/// The string field `key` of a raw API object.
+pub(crate) fn string<'a>(
+    value: impl Into<Option<&'a serde_json::Value>>,
+    key: &str,
+) -> Option<String> {
+    value.into()?.get(key)?.as_str().map(str::to_string)
+}
+
+/// The URL of the image `pick` chooses from a raw API `images` array.
+pub(crate) fn image_url(
+    images: Option<&serde_json::Value>,
+    pick: fn(&[serde_json::Value]) -> Option<&serde_json::Value>,
+) -> Option<String> {
+    string(pick(images?.as_array()?), "url")
+}
+
 pub(crate) fn playlist(value: &serde_json::Value) -> Option<crate::models::Playlist> {
     let owner_id = value.pointer("/owner/id")?.as_str()?.to_string();
-    let images = value.get("images").and_then(|v| v.as_array());
+    let images = value.get("images");
     Some(crate::models::Playlist {
         id: value.get("id")?.as_str()?.to_string(),
         name: value.get("name")?.as_str()?.to_string(),
@@ -75,20 +91,9 @@ pub(crate) fn playlist(value: &serde_json::Value) -> Option<crate::models::Playl
             .unwrap_or(&owner_id)
             .to_string(),
         owner_id,
-        image_url: images
-            .and_then(|images| images.first())
-            .and_then(|v| v.get("url"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-        thumb_url: images
-            .and_then(|images| images.last())
-            .and_then(|v| v.get("url"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-        description: value
-            .get("description")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
+        image_url: image_url(images, <[_]>::first),
+        thumb_url: image_url(images, <[_]>::last),
+        description: string(value, "description"),
         public: value.get("public").and_then(|v| v.as_bool()),
         collaborative: value
             .get("collaborative")
@@ -99,10 +104,7 @@ pub(crate) fn playlist(value: &serde_json::Value) -> Option<crate::models::Playl
             .or_else(|| value.pointer("/tracks/total"))
             .and_then(|v| v.as_u64())
             .and_then(|n| u32::try_from(n).ok()),
-        snapshot_id: value
-            .get("snapshot_id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
+        snapshot_id: string(value, "snapshot_id"),
     })
 }
 
@@ -114,10 +116,7 @@ pub(crate) fn track_artists_json(artists: Option<&Vec<serde_json::Value>>) -> Ve
                 .iter()
                 .filter_map(|artist| {
                     Some(TrackArtist {
-                        id: artist
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string),
+                        id: string(artist, "id"),
                         name: artist.get("name")?.as_str()?.to_string(),
                     })
                 })
@@ -147,6 +146,15 @@ pub(crate) fn joined_artist_names(artists: &[TrackArtist]) -> String {
         .join(", ")
 }
 
+/// The joined display string for rspotify's artist list.
+pub(crate) fn simplified_artist_names(artists: &[rspotify::model::SimplifiedArtist]) -> String {
+    artists
+        .iter()
+        .map(|artist| artist.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub(crate) fn track(track: &serde_json::Value) -> Option<Track> {
     if track
         .get("is_local")
@@ -155,7 +163,15 @@ pub(crate) fn track(track: &serde_json::Value) -> Option<Track> {
     {
         return None;
     }
-    let id = track.get("id")?.as_str()?.to_string();
+    track_titled(
+        track,
+        track.get("id")?.as_str()?,
+        track.get("name")?.as_str()?,
+    )
+}
+
+/// A [`Track`] from a raw API track object with the given id and title, local files included.
+pub(crate) fn track_titled(track: &serde_json::Value, id: &str, name: &str) -> Option<Track> {
     let album = track.get("album");
     let artists = track_artists_json(track.get("artists").and_then(|v| v.as_array()));
     Some(Track {
@@ -164,10 +180,10 @@ pub(crate) fn track(track: &serde_json::Value) -> Option<Track> {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         added_by: None,
-        id,
+        id: id.to_string(),
         source: TrackSource::Spotify,
         local_path: None,
-        name: track.get("name")?.as_str()?.to_string(),
+        name: name.to_string(),
         artist: joined_artist_names(&artists),
         album: album
             .and_then(|v| v.get("name"))
@@ -180,17 +196,8 @@ pub(crate) fn track(track: &serde_json::Value) -> Option<Track> {
             .get("duration_ms")
             .and_then(|v| v.as_u64())
             .unwrap_or_default() as u32,
-        image_url: album
-            .and_then(|v| v.get("images"))
-            .and_then(|v| v.as_array())
-            .and_then(|images| images.first())
-            .and_then(|image| image.get("url"))
-            .and_then(|v| v.as_str())
-            .map(|v| v.to_string()),
-        album_id: album
-            .and_then(|v| v.get("id"))
-            .and_then(|v| v.as_str())
-            .map(|v| v.to_string()),
+        image_url: image_url(album.and_then(|v| v.get("images")), <[_]>::first),
+        album_id: string(album, "id"),
         artists,
     })
 }
@@ -198,16 +205,17 @@ pub(crate) fn track(track: &serde_json::Value) -> Option<Track> {
 /// A [`Track`] from rspotify's full track model. `None` for local tracks and tracks
 /// without an id, mirroring [`track`].
 pub(crate) fn track_from_full(track: rspotify::model::FullTrack) -> Option<Track> {
+    (!track.is_local && track.id.is_some()).then(|| full_track(track))
+}
+
+/// A [`Track`] from rspotify's full track model, local files included; a missing id is empty.
+pub(crate) fn full_track(track: rspotify::model::FullTrack) -> Track {
     use rspotify::prelude::Id;
-    if track.is_local {
-        return None;
-    }
-    let id = track.id.as_ref()?.id().to_string();
     let artists = track_artists(&track.artists);
-    Some(Track {
+    Track {
         explicit: track.explicit,
         added_by: None,
-        id,
+        id: track.id.map(|id| id.id().to_string()).unwrap_or_default(),
         source: TrackSource::Spotify,
         local_path: None,
         name: track.name,
@@ -219,7 +227,16 @@ pub(crate) fn track_from_full(track: rspotify::model::FullTrack) -> Option<Track
         album_id: track.album.id.map(|id| id.id().to_string()),
         artist_id: artists.first().and_then(|artist| artist.id.clone()),
         artists,
-    })
+    }
+}
+
+pub(crate) fn artist_from_full(artist: rspotify::model::FullArtist) -> Artist {
+    use rspotify::prelude::Id;
+    Artist {
+        id: artist.id.id().to_string(),
+        name: artist.name,
+        image_url: artist.images.first().map(|img| img.url.clone()),
+    }
 }
 
 pub(crate) fn album(album: &serde_json::Value) -> Option<Album> {
@@ -241,20 +258,8 @@ pub(crate) fn album(album: &serde_json::Value) -> Option<Album> {
                     .join(", ")
             })
             .unwrap_or_default(),
-        image_url: album
-            .get("images")
-            .and_then(|v| v.as_array())
-            .and_then(|images| images.first())
-            .and_then(|image| image.get("url"))
-            .and_then(|v| v.as_str())
-            .map(|v| v.to_string()),
-        thumb_url: album
-            .get("images")
-            .and_then(|v| v.as_array())
-            .and_then(|images| images.last())
-            .and_then(|image| image.get("url"))
-            .and_then(|v| v.as_str())
-            .map(|v| v.to_string()),
+        image_url: image_url(album.get("images"), <[_]>::first),
+        thumb_url: image_url(album.get("images"), <[_]>::last),
         release_year: release_date.split('-').next().unwrap_or("").to_string(),
         release_date: (!release_date.is_empty()).then(|| release_date.to_string()),
         track_count: album
@@ -273,13 +278,7 @@ pub(crate) fn artist(artist: &serde_json::Value) -> Option<Artist> {
     Some(Artist {
         id: artist.get("id")?.as_str()?.to_string(),
         name: artist.get("name")?.as_str()?.to_string(),
-        image_url: artist
-            .get("images")
-            .and_then(|v| v.as_array())
-            .and_then(|images| images.first())
-            .and_then(|image| image.get("url"))
-            .and_then(|v| v.as_str())
-            .map(|v| v.to_string()),
+        image_url: image_url(artist.get("images"), <[_]>::first),
     })
 }
 
@@ -326,6 +325,22 @@ mod tests {
     }
 
     #[test]
+    fn image_urls_come_from_the_picked_end_of_an_images_array() {
+        let images = serde_json::json!([{"url": "large"}, {"url": "small"}]);
+        assert_eq!(
+            image_url(Some(&images), <[_]>::first).as_deref(),
+            Some("large")
+        );
+        assert_eq!(
+            image_url(Some(&images), <[_]>::last).as_deref(),
+            Some("small")
+        );
+        let keyed = serde_json::json!({"0": {"url": "keyed"}});
+        assert_eq!(image_url(Some(&keyed), <[_]>::first), None);
+        assert_eq!(image_url(None, <[_]>::first), None);
+    }
+
+    #[test]
     fn track_explicit_defaults_and_parses() {
         let mut value = serde_json::json!({"id":"t", "name":"T"});
         assert!(!track(&value).unwrap().explicit);
@@ -344,6 +359,21 @@ mod tests {
         });
 
         assert!(track(&value).is_none());
+    }
+
+    #[test]
+    fn a_titled_track_keeps_the_local_files_track_filters_out() {
+        let value = serde_json::json!({"id": "t", "is_local": true, "album": {"name": "Album"}});
+        assert!(track(&value).is_none());
+        let titled = track_titled(&value, "t", "Unknown").unwrap();
+        assert_eq!(
+            (
+                titled.id.as_str(),
+                titled.name.as_str(),
+                titled.album.as_str()
+            ),
+            ("t", "Unknown", "Album")
+        );
     }
 
     #[test]

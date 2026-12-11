@@ -121,14 +121,7 @@ fn leading_stamp(text: &str) -> Option<(u32, usize)> {
 
 /// Outcomes only: which source, which track, how many lines. Never the words.
 fn log(message: &str) {
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(crate::config::debug_log_path("echo-debug-lyrics.log"))
-    {
-        let _ = writeln!(file, "{} {message}", chrono::Utc::now().to_rfc3339());
-    }
+    super::debug_log::append_stamped("echo-debug-lyrics.log", message);
 }
 
 #[cfg(test)]

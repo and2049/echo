@@ -51,11 +51,9 @@ pub fn apply_worker_event(
             misc::set_timed_status(state, message, 3);
         }
         WorkerEvent::RecentContextsLoaded(contexts) => state.data.recent_contexts = contexts,
-        WorkerEvent::HomeFeedFinished {
-            feed,
-            range,
-            success,
-        } => data::handle_home_feed_finished(state, feed, range, success),
+        WorkerEvent::HomeFeedFinished(feed) => {
+            data::handle_home_feed_finished(state, feed, None, false)
+        }
         WorkerEvent::AuthenticationComplete => auth::handle(state),
         WorkerEvent::SpotifyReauthorizationRequired => {
             auth::handle_reauthorization_required(state, app_tx)
@@ -93,31 +91,16 @@ pub fn apply_worker_event(
             data::handle_liked_songs_updated(state, worker_tx, tracks, total)
         }
         WorkerEvent::Tick => playback::handle_tick(state, app_tx),
+        WorkerEvent::PlaybackProgress(progress_ms) => {
+            state.playback.progress_ms = progress_ms;
+            state.playback.playback_last_updated_at = Some(std::time::Instant::now());
+        }
         WorkerEvent::PlaybackStarted { item } => {
             playback::handle_playback_started(state, app_tx, worker_tx, item)
         }
-        WorkerEvent::SyncPlaybackState {
-            is_playing,
-            is_shuffled,
-            repeat_mode,
-            volume,
-            device_name,
-            progress_ms,
-            item,
-            context,
-        } => playback::handle_sync_playback_state(
-            state,
-            app_tx,
-            worker_tx,
-            is_playing,
-            is_shuffled,
-            repeat_mode,
-            volume,
-            device_name,
-            progress_ms,
-            item,
-            context,
-        ),
+        WorkerEvent::SyncPlaybackState(snapshot) => {
+            playback::handle_sync_playback_state(state, app_tx, worker_tx, snapshot)
+        }
         WorkerEvent::PlaybackControlState { is_playing } => {
             playback::handle_playback_control_state(state, is_playing)
         }
@@ -214,6 +197,29 @@ mod tests {
     use super::*;
     use crate::models::TrackListContext;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn local_progress_moves_only_the_position() {
+        let (app_tx, _app_rx) = mpsc::unbounded_channel();
+        let (worker_tx, _) = mpsc::channel(1);
+        let mut state = AppState::new();
+        state.playback.playing_track_id = Some("local:a".to_string());
+        state.playback.is_playing = true;
+        state.data.queue = vec![crate::models::Track::default()];
+
+        apply_worker_event(
+            WorkerEvent::PlaybackProgress(5_000),
+            &mut state,
+            &app_tx,
+            &worker_tx,
+        );
+
+        assert_eq!(state.playback.progress_ms, 5_000);
+        assert!(state.playback.playback_last_updated_at.is_some());
+        assert!(state.playback.is_playing);
+        assert_eq!(state.playback.playing_track_id.as_deref(), Some("local:a"));
+        assert_eq!(state.data.queue.len(), 1);
+    }
 
     #[test]
     fn force_context_refresh_reuses_stored_context() {

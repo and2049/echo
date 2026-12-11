@@ -185,7 +185,7 @@ mod tests {
 
     #[tokio::test]
     async fn without_a_session_only_lyrics_found_earlier_are_answered() {
-        let dir = super::super::cache::tests::TempDir::new("spotify-offline");
+        let dir = crate::worker::test_support::TempDir::new("spotify-offline");
         let other = request("local:/music/song.mp3");
         assert_eq!(fetch(None, &dir.0, &other).await.unwrap(), None);
 

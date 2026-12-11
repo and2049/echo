@@ -24,29 +24,33 @@ impl SpotifyWorker {
         use rspotify::prelude::BaseClient;
 
         let mut results = crate::models::SearchResults::default();
-
+        let mut url = reqwest::Url::parse("https://api.spotify.com/v1/search")?;
+        url.query_pairs_mut()
+            .append_pair("q", query)
+            .append_pair("type", "playlist")
+            .append_pair("limit", "10");
         // Dev-mode Spotify rejects limit > 10 with a 400 and defaults to 5 when omitted.
-        if let Ok(rspotify::model::SearchResult::Tracks(page)) = self
-            .client
-            .search(query, SearchType::Track, None, None, Some(10), None)
-            .await
-        {
+        let search = |kind| self.client.search(query, kind, None, None, Some(10), None);
+        let (tracks, albums, artists, playlists) = tokio::join!(
+            search(SearchType::Track),
+            search(SearchType::Album),
+            search(SearchType::Artist),
+            super::client::third_party_json(&self.client, url.as_str()),
+        );
+
+        if let Ok(rspotify::model::SearchResult::Tracks(page)) = tracks {
             results.tracks = page
                 .items
                 .into_iter()
                 .filter_map(|t| {
                     let id = t.id?.id().to_string();
                     let name = t.name;
-                    let artists = t.artists;
-                    let artist_id = artists
+                    let artist_id = t
+                        .artists
                         .first()
                         .and_then(|a| a.id.as_ref())
                         .map(|id| id.id().to_string());
-                    let artist = artists
-                        .into_iter()
-                        .map(|a| a.name)
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    let artist = super::parse::simplified_artist_names(&t.artists);
                     let album = t.album.name;
                     let duration_ms = t.duration.num_milliseconds() as u32;
                     let image_url = t.album.images.first().map(|i| i.url.clone());
@@ -68,23 +72,14 @@ impl SpotifyWorker {
                 .collect();
         }
 
-        if let Ok(rspotify::model::SearchResult::Albums(page)) = self
-            .client
-            .search(query, SearchType::Album, None, None, Some(10), None)
-            .await
-        {
+        if let Ok(rspotify::model::SearchResult::Albums(page)) = albums {
             results.albums = page
                 .items
                 .into_iter()
                 .filter_map(|a| {
                     let id = a.id?.id().to_string();
                     let name = a.name;
-                    let artist = a
-                        .artists
-                        .into_iter()
-                        .map(|a| a.name)
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    let artist = super::parse::simplified_artist_names(&a.artists);
                     let image_url = a.images.first().map(|i| i.url.clone());
                     Some(crate::models::SearchAlbum {
                         id,
@@ -96,29 +91,15 @@ impl SpotifyWorker {
                 .collect();
         }
 
-        if let Ok(rspotify::model::SearchResult::Artists(page)) = self
-            .client
-            .search(query, SearchType::Artist, None, None, Some(10), None)
-            .await
-        {
+        if let Ok(rspotify::model::SearchResult::Artists(page)) = artists {
             results.artists = page
                 .items
                 .into_iter()
-                .map(|a| crate::models::Artist {
-                    id: a.id.id().to_string(),
-                    name: a.name,
-                    image_url: a.images.first().map(|i| i.url.clone()),
-                })
+                .map(super::parse::artist_from_full)
                 .collect();
         }
 
-        let api = super::client::EchoSpotifyClient::new(self.client.clone(), None);
-        let mut url = reqwest::Url::parse("https://api.spotify.com/v1/search")?;
-        url.query_pairs_mut()
-            .append_pair("q", query)
-            .append_pair("type", "playlist")
-            .append_pair("limit", "10");
-        match api.third_party_json(url.as_str()).await {
+        match playlists {
             Ok(page) => {
                 results.playlists = page
                     .pointer("/playlists/items")
@@ -170,19 +151,6 @@ mod tests {
 
     fn track_credited_to(ids: &[Option<&str>]) -> Track {
         Track {
-            explicit: false,
-            added_by: None,
-            id: "track".to_string(),
-            source: crate::models::TrackSource::Spotify,
-            local_path: None,
-            name: "Track".to_string(),
-            artist: String::new(),
-            album: String::new(),
-            added_at: None,
-            duration_ms: 1000,
-            image_url: None,
-            album_id: None,
-            artist_id: None,
             artists: ids
                 .iter()
                 .map(|id| TrackArtist {
@@ -190,6 +158,7 @@ mod tests {
                     name: "A".to_string(),
                 })
                 .collect(),
+            ..crate::worker::test_support::track("track")
         }
     }
 

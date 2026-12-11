@@ -92,9 +92,7 @@ async fn update(sp: &SpotifyWorker, tx: &mpsc::Sender<WorkerEvent>, event: AppEv
         }
         _ => return Ok(()),
     };
-    let playlists = sp.fetch_playlists().await?;
-    super::save_playlists_cache(playlists.clone());
-    let _ = tx.send(WorkerEvent::PlaylistsLoaded(playlists)).await;
+    super::publish_playlists(sp, tx).await?;
     let _ = tx
         .send(WorkerEvent::PlaylistOperationCompleted { key: message, name })
         .await;

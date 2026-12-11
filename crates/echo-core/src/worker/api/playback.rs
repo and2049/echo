@@ -1,4 +1,5 @@
 use super::SpotifyWorker;
+use crate::events::PlaybackSnapshot;
 use crate::models::{PlaybackItem, PlayingContext, Track, TrackSource};
 use anyhow::Result;
 use rspotify::AuthCodeSpotify;
@@ -18,6 +19,18 @@ pub const NO_DEVICE_ERROR: &str = "no playback device available";
 /// seconds after login, so a play issued during startup can race it.
 const DEVICE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// A transport command that targets echo's own device when it is known.
+#[derive(Clone, Copy)]
+enum DeviceCommand {
+    Resume,
+    Pause,
+    Next,
+    Previous,
+    Shuffle(bool),
+    Repeat(rspotify::model::RepeatState),
+    Volume(u8),
+}
+
 impl SpotifyWorker {
     pub async fn get_device_id(&mut self) -> Option<String> {
         if self.device_id.is_some() {
@@ -26,7 +39,7 @@ impl SpotifyWorker {
 
         if let Ok(devices) = self.client.device().await {
             for d in devices {
-                if d.name == "echo-rs" {
+                if d.name == crate::worker::audio::DEVICE_NAME {
                     self.device_id = d.id.clone();
                     return self.device_id.clone();
                 }
@@ -85,15 +98,13 @@ impl SpotifyWorker {
             })
             .unwrap_or_default();
 
-        let image_url = value
-            .get("album")
-            .and_then(|album| album.get("images"))
-            .or_else(|| value.get("images"))
-            .and_then(|images| images.as_array())
-            .and_then(|images| images.first())
-            .and_then(|image| image.get("url"))
-            .and_then(|url| url.as_str())
-            .map(str::to_string);
+        let image_url = super::parse::image_url(
+            value
+                .get("album")
+                .and_then(|album| album.get("images"))
+                .or_else(|| value.get("images")),
+            <[_]>::first,
+        );
 
         Some(PlaybackItem {
             id,
@@ -103,18 +114,8 @@ impl SpotifyWorker {
             artist,
             duration_ms,
             image_url,
-            album_id: value
-                .get("album")
-                .and_then(|a| a.get("id"))
-                .and_then(|i| i.as_str())
-                .map(str::to_string),
-            artist_id: value
-                .get("artists")
-                .and_then(|a| a.as_array())
-                .and_then(|a| a.first())
-                .and_then(|a| a.get("id"))
-                .and_then(|i| i.as_str())
-                .map(str::to_string),
+            album_id: super::parse::string(value.get("album"), "id"),
+            artist_id: super::parse::string(value.get("artists").and_then(|a| a.get(0)), "id"),
         })
     }
 
@@ -129,12 +130,7 @@ impl SpotifyWorker {
                     source: TrackSource::Spotify,
                     local_path: None,
                     title: track.name.clone(),
-                    artist: track
-                        .artists
-                        .iter()
-                        .map(|artist| artist.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", "),
+                    artist: super::parse::simplified_artist_names(&track.artists),
                     duration_ms: track.duration.num_milliseconds() as u32,
                     image_url: track.album.images.first().map(|img| img.url.clone()),
                     album_id: track.album.id.as_ref().map(|id| id.id().to_string()),
@@ -164,44 +160,24 @@ impl SpotifyWorker {
 
     pub async fn playback_snapshot_from_client(
         client: &AuthCodeSpotify,
-    ) -> Result<
-        Option<(
-            bool,
-            bool,
-            String,
-            Option<u32>,
-            String,
-            u32,
-            Option<PlaybackItem>,
-            Option<PlayingContext>,
-        )>,
-    > {
-        if let Some(playback) = client.current_playback(None, Some(PLAYBACK_TYPES)).await? {
-            let is_playing = playback.is_playing;
-            let is_shuffled = playback.shuffle_state;
-            let repeat_mode = Self::repeat_mode_label(playback.repeat_state);
-            let device_name = playback.device.name.clone();
-            let volume = playback.device.volume_percent;
-            let progress_ms = playback.progress.unwrap_or_default().num_milliseconds() as u32;
-            let item = playback
+    ) -> Result<Option<PlaybackSnapshot>> {
+        let playback = client.current_playback(None, Some(PLAYBACK_TYPES)).await?;
+        Ok(playback.as_ref().map(Self::snapshot_of))
+    }
+
+    fn snapshot_of(playback: &rspotify::model::CurrentPlaybackContext) -> PlaybackSnapshot {
+        PlaybackSnapshot {
+            is_playing: playback.is_playing,
+            is_shuffled: playback.shuffle_state,
+            repeat_mode: Self::repeat_mode_label(playback.repeat_state),
+            device_name: playback.device.name.clone(),
+            progress_ms: playback.progress.unwrap_or_default().num_milliseconds() as u32,
+            item: playback
                 .item
                 .as_ref()
-                .and_then(Self::playback_item_from_playable);
-            let context = Self::playing_context_from_playback(playback.context.as_ref());
-
-            return Ok(Some((
-                is_playing,
-                is_shuffled,
-                repeat_mode,
-                volume,
-                device_name,
-                progress_ms,
-                item,
-                context,
-            )));
+                .and_then(Self::playback_item_from_playable),
+            context: Self::playing_context_from_playback(playback.context.as_ref()),
         }
-
-        Ok(None)
     }
 
     fn playing_context_from_playback(
@@ -228,54 +204,18 @@ impl SpotifyWorker {
         }
     }
 
-    pub async fn sync_playback_state(
-        &mut self,
-    ) -> Result<
-        Option<(
-            bool,
-            bool,
-            String,
-            Option<u32>,
-            String,
-            u32,
-            Option<PlaybackItem>,
-            Option<PlayingContext>,
-        )>,
-    > {
+    pub async fn sync_playback_state(&mut self) -> Result<Option<PlaybackSnapshot>> {
         if let Some(playback) = self
             .client
             .current_playback(None, Some(PLAYBACK_TYPES))
             .await?
         {
-            let is_playing = playback.is_playing;
-            let is_shuffled = playback.shuffle_state;
-            let progress_ms = playback.progress.unwrap_or_default().num_milliseconds() as u32;
-            let item = playback
-                .item
-                .as_ref()
-                .and_then(Self::playback_item_from_playable);
-
-            let repeat_mode = Self::repeat_mode_label(playback.repeat_state);
-
-            let device = &playback.device;
-            let volume = device.volume_percent;
-            let device_name = device.name.clone();
-
             // Auto-cache the device ID if we found an active playback
-            if self.device_id.is_none() && device.name == "echo-rs" {
-                self.device_id = device.id.clone();
+            if self.device_id.is_none() && playback.device.name == crate::worker::audio::DEVICE_NAME
+            {
+                self.device_id = playback.device.id.clone();
             }
-
-            return Ok(Some((
-                is_playing,
-                is_shuffled,
-                repeat_mode,
-                volume,
-                device_name,
-                progress_ms,
-                item,
-                Self::playing_context_from_playback(playback.context.as_ref()),
-            )));
+            return Ok(Some(Self::snapshot_of(&playback)));
         }
 
         // Fallback: If no active device, check if Spotify remembers the last playing track
@@ -284,125 +224,83 @@ impl SpotifyWorker {
             .current_playing(None, Some(PLAYBACK_TYPES))
             .await?
         {
-            let is_playing = playing.is_playing;
-            let progress_ms = playing.progress.unwrap_or_default().num_milliseconds() as u32;
-            let item = playing
-                .item
-                .as_ref()
-                .and_then(Self::playback_item_from_playable);
-
-            return Ok(Some((
-                is_playing,
-                false,             // Default shuffle
-                "Off".to_string(), // Default repeat
-                None,
-                "Unknown Device".to_string(),
-                progress_ms,
-                item,
-                Self::playing_context_from_playback(playing.context.as_ref()),
-            )));
+            return Ok(Some(PlaybackSnapshot {
+                is_playing: playing.is_playing,
+                is_shuffled: false,
+                repeat_mode: "Off".to_string(),
+                device_name: "Unknown Device".to_string(),
+                progress_ms: playing.progress.unwrap_or_default().num_milliseconds() as u32,
+                item: playing
+                    .item
+                    .as_ref()
+                    .and_then(Self::playback_item_from_playable),
+                context: Self::playing_context_from_playback(playing.context.as_ref()),
+            }));
         }
 
         Ok(None)
     }
 
-    pub async fn toggle_playback(&mut self, is_playing: bool) -> Result<()> {
+    /// Sends `command` to echo's device and, when Spotify answers that the device is gone,
+    /// once more to a freshly resolved one.
+    async fn on_device(&mut self, command: DeviceCommand) -> Result<()> {
         let device_id = self.get_device_id().await;
         match self
-            .try_toggle_playback(device_id.as_deref(), is_playing)
+            .send_device_command(command, device_id.as_deref())
             .await
         {
             Err(ref e) if is_device_not_found(e) => {
                 self.device_id = None;
                 let fresh = self.get_device_id().await;
-                self.try_toggle_playback(fresh.as_deref(), is_playing).await
+                Ok(self.send_device_command(command, fresh.as_deref()).await?)
             }
-            other => other,
+            other => Ok(other?),
         }
     }
 
-    async fn try_toggle_playback(&self, device: Option<&str>, is_playing: bool) -> Result<()> {
-        if is_playing {
-            self.client.resume_playback(device, None).await?;
-        } else {
-            self.client.pause_playback(device).await?;
+    async fn send_device_command(
+        &self,
+        command: DeviceCommand,
+        device: Option<&str>,
+    ) -> rspotify::ClientResult<()> {
+        match command {
+            DeviceCommand::Resume => self.client.resume_playback(device, None).await,
+            DeviceCommand::Pause => self.client.pause_playback(device).await,
+            DeviceCommand::Next => self.client.next_track(device).await,
+            DeviceCommand::Previous => self.client.previous_track(device).await,
+            DeviceCommand::Shuffle(on) => self.client.shuffle(on, device).await,
+            DeviceCommand::Repeat(state) => self.client.repeat(state, device).await,
+            DeviceCommand::Volume(volume) => self.client.volume(volume, device).await,
         }
-        Ok(())
+    }
+
+    pub async fn toggle_playback(&mut self, is_playing: bool) -> Result<()> {
+        let command = if is_playing {
+            DeviceCommand::Resume
+        } else {
+            DeviceCommand::Pause
+        };
+        self.on_device(command).await
     }
 
     pub async fn next_track(&mut self) -> Result<()> {
-        let device_id = self.get_device_id().await;
-        match self.client.next_track(device_id.as_deref()).await {
-            Err(ref e) if is_device_not_found(e) => {
-                self.device_id = None;
-                let fresh = self.get_device_id().await;
-                self.client
-                    .next_track(fresh.as_deref())
-                    .await
-                    .map_err(Into::into)
-            }
-            other => other.map_err(Into::into),
-        }
+        self.on_device(DeviceCommand::Next).await
     }
 
     pub async fn previous_track(&mut self) -> Result<()> {
-        let device_id = self.get_device_id().await;
-        match self.client.previous_track(device_id.as_deref()).await {
-            Err(ref e) if is_device_not_found(e) => {
-                self.device_id = None;
-                let fresh = self.get_device_id().await;
-                self.client
-                    .previous_track(fresh.as_deref())
-                    .await
-                    .map_err(Into::into)
-            }
-            other => other.map_err(Into::into),
-        }
+        self.on_device(DeviceCommand::Previous).await
     }
 
     pub async fn toggle_shuffle(&mut self, is_shuffled: bool) -> Result<()> {
-        let device_id = self.get_device_id().await;
-        match self.client.shuffle(is_shuffled, device_id.as_deref()).await {
-            Err(ref e) if is_device_not_found(e) => {
-                self.device_id = None;
-                let fresh = self.get_device_id().await;
-                self.client
-                    .shuffle(is_shuffled, fresh.as_deref())
-                    .await
-                    .map_err(Into::into)
-            }
-            other => other.map_err(Into::into),
-        }
+        self.on_device(DeviceCommand::Shuffle(is_shuffled)).await
     }
 
     pub async fn set_repeat_mode(&mut self, state: rspotify::model::RepeatState) -> Result<()> {
-        let device_id = self.get_device_id().await;
-        match self.client.repeat(state, device_id.as_deref()).await {
-            Err(ref e) if is_device_not_found(e) => {
-                self.device_id = None;
-                let fresh = self.get_device_id().await;
-                self.client
-                    .repeat(state, fresh.as_deref())
-                    .await
-                    .map_err(Into::into)
-            }
-            other => other.map_err(Into::into),
-        }
+        self.on_device(DeviceCommand::Repeat(state)).await
     }
 
     pub async fn set_volume(&mut self, volume: u8) -> Result<()> {
-        let device_id = self.get_device_id().await;
-        match self.client.volume(volume, device_id.as_deref()).await {
-            Err(ref e) if is_device_not_found(e) => {
-                self.device_id = None;
-                let fresh = self.get_device_id().await;
-                self.client
-                    .volume(volume, fresh.as_deref())
-                    .await
-                    .map_err(Into::into)
-            }
-            other => other.map_err(Into::into),
-        }
+        self.on_device(DeviceCommand::Volume(volume)).await
     }
 
     pub async fn seek_to(&mut self, progress_ms: u32) -> Result<()> {
@@ -445,15 +343,13 @@ impl SpotifyWorker {
             return self.play_uris(&ids, 0).await;
         }
         let target_device = self.require_device_id().await?;
-        let context_uri = if is_album {
-            rspotify::model::PlayContextId::Album(rspotify::model::AlbumId::from_id(context_id)?)
-        } else {
-            rspotify::model::PlayContextId::Playlist(rspotify::model::PlaylistId::from_id(
-                context_id,
-            )?)
-        };
         self.client
-            .start_context_playback(context_uri, Some(target_device.as_str()), None, None)
+            .start_context_playback(
+                context_uri(context_id, is_album)?,
+                Some(target_device.as_str()),
+                None,
+                None,
+            )
             .await?;
         Ok(())
     }
@@ -508,14 +404,7 @@ impl SpotifyWorker {
             return Ok(());
         }
 
-        let context_uri = if is_album {
-            rspotify::model::PlayContextId::Album(rspotify::model::AlbumId::from_id(context_id)?)
-        } else {
-            rspotify::model::PlayContextId::Playlist(rspotify::model::PlaylistId::from_id(
-                context_id,
-            )?)
-        };
-
+        let context_uri = context_uri(context_id, is_album)?;
         let track_uri =
             rspotify::model::PlayableId::Track(rspotify::model::TrackId::from_id(track_id)?);
         let offset = rspotify::model::Offset::Uri(track_uri.uri());
@@ -582,16 +471,10 @@ impl SpotifyWorker {
         let id = TrackId::from_id(track_id)?;
         let track = self.client.track(id, None).await?;
 
-        let title = track.name;
-        let artist = track
-            .artists
-            .into_iter()
-            .map(|a| a.name)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let artist = super::parse::simplified_artist_names(&track.artists);
         let image_url = track.album.images.first().map(|img| img.url.clone());
 
-        Ok((title, artist, image_url))
+        Ok((track.name, artist, image_url))
     }
 
     pub async fn add_to_queue(&self, track_ids: Vec<String>) -> anyhow::Result<()> {
@@ -609,125 +492,31 @@ impl SpotifyWorker {
     }
 
     pub async fn fetch_queue(&self) -> anyhow::Result<Vec<Track>> {
-        let queue = match self.client.current_user_queue().await {
-            Ok(q) => q,
-            Err(e) => {
-                let _ = std::fs::write(
-                    crate::config::debug_log_path("echo-debug-queue.log"),
-                    format!("fetch_queue error: {:?}", e),
-                );
-                return Err(e.into());
-            }
-        };
-        let _ = std::fs::write(
-            crate::config::debug_log_path("echo-debug-queue.log"),
-            format!(
-                "currently_playing: {:?}\nqueue length: {}\nfirst item type: {:?}",
-                queue.currently_playing.as_ref().map(|i| match i {
-                    rspotify::model::PlayableItem::Track(t) => format!("Track: {}", t.name),
-                    rspotify::model::PlayableItem::Episode(e) => format!("Episode: {}", e.name),
-                    _ => "Unknown".to_string(),
-                }),
-                queue.queue.len(),
-                queue.queue.first().map(|i| match i {
-                    rspotify::model::PlayableItem::Track(_) => "Track",
-                    rspotify::model::PlayableItem::Episode(_) => "Episode",
-                    _ => "Unknown",
-                }),
-            ),
-        );
+        let queue = self.client.current_user_queue().await.inspect_err(|e| {
+            super::client::log_api(&format!("fetch_queue err: {e:?}"));
+        })?;
         let mut out = Vec::new();
         for item in queue.queue {
             match item {
-                rspotify::model::PlayableItem::Track(track) => {
-                    if track.is_local {
-                        continue;
-                    }
-                    let artists = super::parse::track_artists(&track.artists);
-                    out.push(Track {
-                        explicit: track.explicit,
-                        added_by: None,
-                        id: track.id.map(|i| i.id().to_string()).unwrap_or_default(),
-                        source: TrackSource::Spotify,
-                        local_path: None,
-                        name: track.name,
-                        artist: super::parse::joined_artist_names(&artists),
-                        album: track.album.name,
-                        added_at: None,
-                        duration_ms: track.duration.num_milliseconds() as u32,
-                        image_url: track.album.images.first().map(|img| img.url.clone()),
-                        album_id: track.album.id.map(|id| id.id().to_string()),
-                        artist_id: artists.first().and_then(|a| a.id.clone()),
-                        artists,
-                    });
+                rspotify::model::PlayableItem::Track(track) if !track.is_local => {
+                    out.push(super::parse::full_track(track));
                 }
                 rspotify::model::PlayableItem::Unknown(val) => {
                     // The queue endpoint returns simplified track objects that rspotify
-                    // can't deserialize as FullTrack — extract from raw JSON.
-                    let item_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                    if item_type == "episode" {
-                        continue;
+                    // can't deserialize as FullTrack — extract from raw JSON. Unlike
+                    // `parse::track`, local files stay and an untitled track is kept as
+                    // "Unknown".
+                    let str_field = |key| val.get(key).and_then(|v| v.as_str());
+                    if str_field("type") != Some("episode")
+                        && let Some(id) = str_field("id").filter(|id| !id.is_empty())
+                        && let Some(track) = super::parse::track_titled(
+                            &val,
+                            id,
+                            str_field("name").unwrap_or("Unknown"),
+                        )
+                    {
+                        out.push(track);
                     }
-
-                    let id = val
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    if id.is_empty() {
-                        continue;
-                    }
-
-                    let name = val
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Unknown")
-                        .to_string();
-                    let artists = super::parse::track_artists_json(
-                        val.get("artists").and_then(|a| a.as_array()),
-                    );
-                    let duration_ms =
-                        val.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                    let image_url = val
-                        .get("album")
-                        .and_then(|a| a.get("images"))
-                        .and_then(|imgs| imgs.as_array())
-                        .and_then(|arr| arr.first())
-                        .and_then(|img| img.get("url"))
-                        .and_then(|u| u.as_str())
-                        .map(|s| s.to_string());
-
-                    let album_id = val
-                        .get("album")
-                        .and_then(|a| a.get("id"))
-                        .and_then(|i| i.as_str())
-                        .map(|s| s.to_string());
-                    let album = val
-                        .get("album")
-                        .and_then(|a| a.get("name"))
-                        .and_then(|name| name.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-
-                    out.push(Track {
-                        explicit: val
-                            .get("explicit")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false),
-                        added_by: None,
-                        id,
-                        source: TrackSource::Spotify,
-                        local_path: None,
-                        name,
-                        artist: super::parse::joined_artist_names(&artists),
-                        album,
-                        added_at: None,
-                        duration_ms,
-                        image_url,
-                        album_id,
-                        artist_id: artists.first().and_then(|a| a.id.clone()),
-                        artists,
-                    });
                 }
                 _ => {}
             }
@@ -755,6 +544,14 @@ impl SpotifyWorker {
         self.client.transfer_playback(device_id, Some(true)).await?;
         Ok(())
     }
+}
+
+fn context_uri(context_id: &str, is_album: bool) -> Result<rspotify::model::PlayContextId<'_>> {
+    Ok(if is_album {
+        rspotify::model::PlayContextId::Album(rspotify::model::AlbumId::from_id(context_id)?)
+    } else {
+        rspotify::model::PlayContextId::Playlist(rspotify::model::PlaylistId::from_id(context_id)?)
+    })
 }
 
 /// True when the error is Spotify's "device not found / no active device" 404.

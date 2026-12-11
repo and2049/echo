@@ -107,7 +107,6 @@ impl EchoApp {
             if self.search_has_results() {
                 self.state.ui.active_view = ActiveView::SearchResults;
                 self.state.clear_pending_artist_page();
-                self.dispatch(AppEvent::CancelArtistPageLoad);
             } else {
                 self.close_artist_page(cx);
             }

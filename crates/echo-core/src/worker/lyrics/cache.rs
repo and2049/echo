@@ -97,27 +97,10 @@ pub(super) async fn through(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
+    use crate::worker::test_support::TempDir;
     use anyhow::anyhow;
-
-    /// A cache directory of the test's own, removed when it goes out of scope.
-    pub(in super::super) struct TempDir(pub PathBuf);
-
-    impl TempDir {
-        pub fn new(name: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("echo-lyrics-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn lyrics(text: &str) -> Option<Lyrics> {
         Some(Lyrics::unsynced(text.lines()))

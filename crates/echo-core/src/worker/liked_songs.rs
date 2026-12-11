@@ -4,7 +4,6 @@
 //! a later sync.
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -14,7 +13,7 @@ use crate::config::{AppConfig, now_epoch_secs};
 use crate::events::WorkerEvent;
 use crate::liked_songs::{HeadOutcome, LikedSongs, Next, WALK_CHECKPOINT_PAGES, WalkOutcome};
 
-use super::api::client::EchoSpotifyClient;
+use super::api::client::{EchoSpotifyClient, log_api as log};
 
 /// Spacing between walk pages. The walk runs in the background, so it trades speed for
 /// staying well inside Spotify's rolling rate-limit window: 10,000 songs take about 3 minutes.
@@ -198,15 +197,5 @@ async fn publish_walk(tx: &mpsc::Sender<WorkerEvent>) {
     });
     if !update.is_empty() {
         let _ = tx.send(WorkerEvent::LikedStatusUpdate(update)).await;
-    }
-}
-
-fn log(message: &str) {
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(crate::config::debug_log_path("echo-debug-api.log"))
-    {
-        let _ = writeln!(file, "{} {message}", chrono::Utc::now().to_rfc3339());
     }
 }

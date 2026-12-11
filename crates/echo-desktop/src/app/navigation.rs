@@ -161,7 +161,6 @@ impl EchoApp {
     pub(crate) fn close_artist_page(&mut self, cx: &mut Context<Self>) {
         self.state.ui.active_view = ActiveView::Library;
         self.state.clear_pending_artist_page();
-        self.dispatch(AppEvent::CancelArtistPageLoad);
         cx.notify();
     }
 }

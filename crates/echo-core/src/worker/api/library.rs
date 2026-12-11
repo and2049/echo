@@ -15,15 +15,9 @@ fn time_range(range: crate::models::TopItemsRange) -> rspotify::model::TimeRange
 
 impl SpotifyWorker {
     pub async fn fetch_playlists(&self) -> Result<Vec<Playlist>> {
-        let api = super::client::EchoSpotifyClient::new(self.client.clone(), None);
-        playlist_pages(|offset| {
-            let api = &api;
-            async move {
-                api.third_party_json(&format!(
-                    "https://api.spotify.com/v1/me/playlists?limit=50&offset={offset}"
-                ))
-                .await
-            }
+        playlist_pages(|offset| async move {
+            let url = format!("https://api.spotify.com/v1/me/playlists?limit=50&offset={offset}");
+            super::client::third_party_json(&self.client, &url).await
         })
         .await
     }
@@ -41,12 +35,7 @@ impl SpotifyWorker {
                     out.push(crate::models::Album {
                         id: album.id.id().to_string(),
                         name: album.name,
-                        artists: album
-                            .artists
-                            .into_iter()
-                            .map(|a| a.name)
-                            .collect::<Vec<_>>()
-                            .join(", "),
+                        artists: super::parse::simplified_artist_names(&album.artists),
                         image_url: album.images.first().map(|i| i.url.clone()),
                         thumb_url: album.images.last().map(|i| i.url.clone()),
                         release_year: album.release_date.chars().take(4).collect(),
@@ -85,28 +74,12 @@ impl SpotifyWorker {
 
             let mut stream = Box::pin(stream);
             while let Some(item) = stream.next().await {
-                if let Ok(saved_track) = item {
-                    let added_at = Some(saved_track.added_at.to_rfc3339());
-                    let track = saved_track.track;
-                    if track.is_local {
-                        continue;
-                    }
-                    let artists = super::parse::track_artists(&track.artists);
+                if let Ok(saved_track) = item
+                    && !saved_track.track.is_local
+                {
                     out.push(Track {
-                        explicit: track.explicit,
-                        added_by: None,
-                        id: track.id.map(|i| i.id().to_string()).unwrap_or_default(),
-                        source: TrackSource::Spotify,
-                        local_path: None,
-                        name: track.name,
-                        artist: super::parse::joined_artist_names(&artists),
-                        album: track.album.name,
-                        added_at,
-                        duration_ms: track.duration.num_milliseconds() as u32,
-                        image_url: track.album.images.first().map(|img| img.url.clone()),
-                        album_id: track.album.id.map(|id| id.id().to_string()),
-                        artist_id: artists.first().and_then(|a| a.id.clone()),
-                        artists,
+                        added_at: Some(saved_track.added_at.to_rfc3339()),
+                        ..super::parse::full_track(saved_track.track)
                     });
                 }
 
@@ -130,22 +103,10 @@ impl SpotifyWorker {
             for item in page.items {
                 let added_at = item.added_at.map(|value| value.to_rfc3339());
                 if let Some(rspotify::model::PlayableItem::Track(track)) = item.item {
-                    let artists = super::parse::track_artists(&track.artists);
                     out.push(Track {
-                        explicit: track.explicit,
                         added_by: item.added_by.map(|user| user.id.id().to_string()),
-                        id: track.id.map(|i| i.id().to_string()).unwrap_or_default(),
-                        source: TrackSource::Spotify,
-                        local_path: None,
-                        name: track.name,
-                        artist: super::parse::joined_artist_names(&artists),
-                        album: track.album.name,
                         added_at,
-                        duration_ms: track.duration.num_milliseconds() as u32,
-                        image_url: track.album.images.first().map(|img| img.url.clone()),
-                        album_id: track.album.id.map(|id| id.id().to_string()),
-                        artist_id: artists.first().and_then(|a| a.id.clone()),
-                        artists,
+                        ..super::parse::full_track(track)
                     });
                 }
             }
@@ -162,23 +123,28 @@ impl SpotifyWorker {
         album_id: &str,
     ) -> Result<(Vec<Track>, Option<(String, String, String, String)>)> {
         let id = rspotify::model::AlbumId::from_id(album_id)?;
-        let album = self.client.album(id, None).await?;
+        let album = self.client.album(id.clone(), None).await?;
+        let tracks = remaining_pages(album.tracks, |offset| {
+            let id = id.clone();
+            async move {
+                Ok(self
+                    .client
+                    .album_track_manual(id, None, Some(50), Some(offset))
+                    .await?)
+            }
+        })
+        .await?;
         let mut out = Vec::new();
 
         let image_url = album.images.first().map(|i| i.url.clone());
         let metadata = Some((
             album.id.id().to_string(),
             album.name.clone(),
-            album
-                .artists
-                .into_iter()
-                .map(|a| a.name)
-                .collect::<Vec<_>>()
-                .join(", "),
+            super::parse::simplified_artist_names(&album.artists),
             image_url.clone().unwrap_or_default(),
         ));
 
-        for track in album.tracks.items {
+        for track in tracks {
             if track.is_local {
                 continue;
             }
@@ -244,19 +210,16 @@ impl SpotifyWorker {
         Ok(page
             .items
             .into_iter()
-            .map(|artist| crate::models::Artist {
-                id: artist.id.id().to_string(),
-                name: artist.name,
-                image_url: artist.images.first().map(|img| img.url.clone()),
-            })
+            .map(super::parse::artist_from_full)
             .collect())
     }
 
     pub async fn fetch_recently_played(&self) -> Result<crate::home::RecentHistory> {
-        let api = super::client::EchoSpotifyClient::new(self.client.clone(), None);
-        let json = api
-            .third_party_json("https://api.spotify.com/v1/me/player/recently-played?limit=50")
-            .await?;
+        let json = super::client::third_party_json(
+            &self.client,
+            "https://api.spotify.com/v1/me/player/recently-played?limit=50",
+        )
+        .await?;
         Ok(super::parse::recent_history(&json))
     }
 
@@ -268,11 +231,7 @@ impl SpotifyWorker {
                 .client
                 .current_user_followed_artists(after.as_deref(), Some(50))
                 .await?;
-            artists.extend(page.items.into_iter().map(|artist| crate::models::Artist {
-                id: artist.id.id().to_string(),
-                name: artist.name,
-                image_url: artist.images.first().map(|img| img.url.clone()),
-            }));
+            artists.extend(page.items.into_iter().map(super::parse::artist_from_full));
             after = page.next.and(page.cursors.and_then(|cursor| cursor.after));
             if after.is_none() {
                 return Ok(artists);
@@ -304,6 +263,25 @@ where
     }
 }
 
+/// `first`'s items followed by every later page, each fetched at the running item count.
+async fn remaining_pages<T: serde::de::DeserializeOwned, F, Fut>(
+    first: rspotify::model::Page<T>,
+    mut fetch: F,
+) -> Result<Vec<T>>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: std::future::Future<Output = Result<rspotify::model::Page<T>>>,
+{
+    let mut items = first.items;
+    let mut has_next = first.next.is_some();
+    while has_next {
+        let page = fetch(items.len() as u32).await?;
+        has_next = page.next.is_some() && !page.items.is_empty();
+        items.extend(page.items);
+    }
+    Ok(items)
+}
+
 async fn playlist_pages<F, Fut>(mut fetch: F) -> Result<Vec<Playlist>>
 where
     F: FnMut(u32) -> Fut,
@@ -333,7 +311,7 @@ mod tests {
     use super::*;
 
     fn track(id: u32) -> Track {
-        serde_json::from_value(serde_json::json!({"id": id.to_string(), "name": "Song", "artist": "Artist", "album": "Album", "duration_ms": 1000, "artists": []})).unwrap()
+        crate::worker::test_support::track(&id.to_string())
     }
 
     #[tokio::test]
@@ -363,6 +341,41 @@ mod tests {
         .await
         .unwrap();
         assert_eq!((calls, tracks.len()), (0, 1));
+    }
+
+    fn page(items: std::ops::Range<u32>, next: bool) -> rspotify::model::Page<u32> {
+        rspotify::model::Page {
+            href: String::new(),
+            limit: 50,
+            next: next.then(|| "next".to_string()),
+            offset: items.start,
+            previous: None,
+            total: 0,
+            items: items.collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn album_tracks_past_the_embedded_first_page_are_fetched() {
+        let mut offsets = Vec::new();
+        let items = remaining_pages(page(0..50, true), |offset| {
+            offsets.push(offset);
+            async move { Ok(page(offset..(offset + 50).min(120), offset + 50 < 120)) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(offsets, [50, 100]);
+        assert_eq!(items, (0..120).collect::<Vec<_>>());
+
+        let single = remaining_pages(page(0..12, false), |_| async { panic!("no next page") })
+            .await
+            .unwrap();
+        assert_eq!(single.len(), 12);
+
+        let stalled = remaining_pages(page(0..50, true), |_| async { Ok(page(0..0, true)) })
+            .await
+            .unwrap();
+        assert_eq!(stalled.len(), 50);
     }
 
     #[tokio::test]

@@ -34,7 +34,6 @@ pub enum AppEvent {
         artist_id: String,
         current_track_id: Option<String>,
     },
-    Quit,
     TogglePlayback(bool),
     NextTrack {
         current_track_id: Option<String>,
@@ -96,7 +95,6 @@ pub enum AppEvent {
     TransferPlayback(String),
     FetchLyrics(crate::models::LyricsRequest),
     ForcePlaybackSync,
-    CancelArtistPageLoad,
     FetchTopTracks {
         range: crate::models::TopItemsRange,
     },
@@ -124,8 +122,22 @@ pub enum AppEvent {
     },
 }
 
+/// One report of the playing device's state and what it plays.
+#[derive(Clone, Debug)]
+pub struct PlaybackSnapshot {
+    pub is_playing: bool,
+    pub is_shuffled: bool,
+    pub repeat_mode: String,
+    pub device_name: String,
+    pub progress_ms: u32,
+    pub item: Option<PlaybackItem>,
+    pub context: Option<crate::models::PlayingContext>,
+}
+
 pub enum WorkerEvent {
     Tick,
+    /// The playing local track's position, sent while nothing else about playback changes.
+    PlaybackProgress(u32),
     AuthenticationComplete,
     SpotifyReauthorizationRequired,
     SpotifyAuthenticationFailed {
@@ -171,7 +183,7 @@ pub enum WorkerEvent {
     /// The sleep timer fired and playback was paused worker-side.
     SleepTimerExpired,
     AudioVisualizationReady(
-        std::sync::Arc<parking_lot::Mutex<[f32; 32]>>,
+        std::sync::Arc<parking_lot::Mutex<[f32; crate::worker::visualization::BANDS]>>,
         std::sync::Arc<std::sync::atomic::AtomicBool>,
     ),
     PlaybackStarted {
@@ -180,16 +192,7 @@ pub enum WorkerEvent {
     PlaybackControlState {
         is_playing: bool,
     },
-    SyncPlaybackState {
-        is_playing: bool,
-        is_shuffled: bool,
-        repeat_mode: String,
-        volume: Option<u32>,
-        device_name: String,
-        progress_ms: u32,
-        item: Option<PlaybackItem>,
-        context: Option<crate::models::PlayingContext>,
-    },
+    SyncPlaybackState(PlaybackSnapshot),
     ForceContextRefresh,
     TrackMetadataLoaded {
         track_id: String,
@@ -226,11 +229,8 @@ pub enum WorkerEvent {
     TopArtistsLoaded(Vec<crate::models::Artist>),
     RecentlyPlayedLoaded(Vec<Track>),
     RecentContextsLoaded(Vec<crate::home::ResolvedRecentContext>),
-    HomeFeedFinished {
-        feed: crate::home::HomeFeed,
-        range: Option<crate::models::TopItemsRange>,
-        success: bool,
-    },
+    /// A Home feed's request ended without loading anything.
+    HomeFeedFinished(crate::home::HomeFeed),
     FollowedArtistsLoaded(Vec<crate::models::Artist>),
     /// Cumulative snapshot of the What's New scan: the full merged album list so far,
     /// plus scan progress. `done == total` marks the final emission.

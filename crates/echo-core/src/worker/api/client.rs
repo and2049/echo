@@ -1,4 +1,4 @@
-use std::{io::Write, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use reqwest::header::RETRY_AFTER;
@@ -28,7 +28,6 @@ pub struct EchoSpotifyClient {
     third_party: AuthCodeSpotify,
     first_party: Option<SpotifyWebApi>,
     cache: Arc<Mutex<SpotifyApiCache>>,
-    http: reqwest::Client,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,7 +43,6 @@ const OWN_RELEASE_GROUPS: &str = DiscographyFilter::All.groups();
 pub struct ArtistAlbumsResponse {
     pub cached: Option<Vec<Album>>,
     pub refreshed: Option<Vec<Album>>,
-    pub refresh_skipped: bool,
 }
 
 impl EchoSpotifyClient {
@@ -72,7 +70,7 @@ impl EchoSpotifyClient {
             return Ok(history);
         }
         let key = CacheKey::RecentlyPlayed;
-        if !self.begin_fetch(key.clone(), "Recently played").await? {
+        if !self.begin_fetch(key.clone()).await? {
             anyhow::bail!("Recently played request is in progress");
         }
         let result = self.third_party_worker().fetch_recently_played().await;
@@ -191,10 +189,7 @@ impl EchoSpotifyClient {
             .and_then(|v| v.as_u64())
             .and_then(|n| u32::try_from(n).ok());
         if context.is_album() {
-            details.album_type = json
-                .get("album_type")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
+            details.album_type = parse::string(&json, "album_type");
             details.release_year = json
                 .get("release_date")
                 .and_then(|v| v.as_str())
@@ -295,7 +290,6 @@ impl EchoSpotifyClient {
             third_party,
             first_party,
             cache: Arc::new(Mutex::new(SpotifyApiCache::default())),
-            http: reqwest::Client::new(),
         }
     }
 
@@ -322,7 +316,7 @@ impl EchoSpotifyClient {
         }
 
         let key = CacheKey::TopTracks(range);
-        if !self.begin_fetch(key.clone(), "Top tracks").await? {
+        if !self.begin_fetch(key.clone()).await? {
             return Ok(None);
         }
 
@@ -381,7 +375,7 @@ impl EchoSpotifyClient {
         }
 
         let key = CacheKey::TopArtists(range);
-        if !self.begin_fetch(key.clone(), "Top artists").await? {
+        if !self.begin_fetch(key.clone()).await? {
             return Ok(None);
         }
 
@@ -417,7 +411,7 @@ impl EchoSpotifyClient {
         }
 
         let key = CacheKey::RecentlyPlayed;
-        if !self.begin_fetch(key.clone(), "Recently played").await? {
+        if !self.begin_fetch(key.clone()).await? {
             return Ok(None);
         }
 
@@ -466,7 +460,7 @@ impl EchoSpotifyClient {
         }
 
         let key = CacheKey::FollowedArtists;
-        if !self.begin_fetch(key.clone(), "Followed artists").await? {
+        if !self.begin_fetch(key.clone()).await? {
             return Ok(None);
         }
 
@@ -515,7 +509,7 @@ impl EchoSpotifyClient {
         }
 
         let key = CacheKey::ArtistTopTracks(artist_id.to_string());
-        if !self.begin_fetch(key.clone(), "Artist top tracks").await? {
+        if !self.begin_fetch(key.clone()).await? {
             return Ok(None);
         }
 
@@ -568,8 +562,7 @@ impl EchoSpotifyClient {
         }
 
         let key = CacheKey::ArtistAlbums(artist_id.to_string());
-        if !self.begin_fetch(key.clone(), "Artist albums").await? {
-            response.refresh_skipped = true;
+        if !self.begin_fetch(key.clone()).await? {
             return Ok(response);
         }
 
@@ -628,7 +621,7 @@ impl EchoSpotifyClient {
         }
 
         let key = CacheKey::Discography(artist_id.to_string(), filter);
-        if !self.begin_fetch(key.clone(), "Artist albums").await? {
+        if !self.begin_fetch(key.clone()).await? {
             return Ok(None);
         }
         let result = self
@@ -732,7 +725,7 @@ impl EchoSpotifyClient {
     /// request is already in flight, an error while a cooldown from an earlier 429 runs.
     pub async fn saved_tracks_page(&self, offset: u32) -> Result<Option<SavedPage>> {
         let key = CacheKey::LikedSongs;
-        if !self.begin_fetch(key.clone(), "Liked Songs").await? {
+        if !self.begin_fetch(key.clone()).await? {
             return Ok(None);
         }
         let result = self.third_party_json(&saved_tracks_url(offset)).await;
@@ -744,7 +737,7 @@ impl EchoSpotifyClient {
         SpotifyWorker::from_client(self.third_party.clone())
     }
 
-    async fn begin_fetch(&self, key: CacheKey, _label: &str) -> Result<bool> {
+    async fn begin_fetch(&self, key: CacheKey) -> Result<bool> {
         let persistent_key = persistent_cooldown_key(&key);
         if let Some(remaining) = AppConfig::cooldown_remaining(&persistent_key) {
             log_api(&format!(
@@ -956,37 +949,7 @@ impl EchoSpotifyClient {
     }
 
     pub(super) async fn third_party_json(&self, url: &str) -> Result<serde_json::Value> {
-        self.third_party.auto_reauth().await?;
-        let token_mutex = self.third_party.get_token();
-        let token_guard = token_mutex.lock().await.unwrap();
-        let access_token = token_guard
-            .as_ref()
-            .map(|token| token.access_token.clone())
-            .context("Third-party Spotify token is unavailable")?;
-        drop(token_guard);
-
-        let response = self.http.get(url).bearer_auth(access_token).send().await?;
-        let status = response.status();
-        let retry_after = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(parse_retry_after);
-        let body = response.text().await?;
-        log_api(&format!(
-            "http route=third_party status={} retry_after={retry_after:?} url={url}",
-            status.as_u16()
-        ));
-
-        if status.as_u16() == 429 {
-            return Err(super::rate_limit::SpotifyRateLimitError { retry_after, body }.into());
-        }
-
-        if !status.is_success() {
-            anyhow::bail!("Spotify Web API request failed ({status}): {body}");
-        }
-
-        Ok(serde_json::from_str(&body)?)
+        third_party_json(&self.third_party, url).await
     }
 
     /// Fetch an artist's profile image URL via the standard third-party API.
@@ -994,13 +957,52 @@ impl EchoSpotifyClient {
     pub async fn fetch_artist_image_url(&self, artist_id: &str) -> Option<String> {
         let url = format!("https://api.spotify.com/v1/artists/{artist_id}");
         let json = self.third_party_json(&url).await.ok()?;
-        json.get("images")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|img| img.get("url"))
-            .and_then(|u| u.as_str())
-            .map(|s| s.to_string())
+        parse::image_url(json.get("images"), <[_]>::first)
     }
+}
+
+/// One connection pool for every Web API request made outside rspotify.
+fn http() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(reqwest::Client::new)
+}
+
+/// A GET against the Web API with `client`'s token, surfacing a 429 as a typed rate limit.
+pub(super) async fn third_party_json(
+    client: &AuthCodeSpotify,
+    url: &str,
+) -> Result<serde_json::Value> {
+    client.auto_reauth().await?;
+    let token_mutex = client.get_token();
+    let token_guard = token_mutex.lock().await.unwrap();
+    let access_token = token_guard
+        .as_ref()
+        .map(|token| token.access_token.clone())
+        .context("Third-party Spotify token is unavailable")?;
+    drop(token_guard);
+
+    let response = http().get(url).bearer_auth(access_token).send().await?;
+    let status = response.status();
+    let retry_after = response
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_retry_after);
+    let body = response.text().await?;
+    log_api(&format!(
+        "http route=third_party status={} retry_after={retry_after:?} url={url}",
+        status.as_u16()
+    ));
+
+    if status.as_u16() == 429 {
+        return Err(super::rate_limit::SpotifyRateLimitError { retry_after, body }.into());
+    }
+
+    if !status.is_success() {
+        anyhow::bail!("Spotify Web API request failed ({status}): {body}");
+    }
+
+    Ok(serde_json::from_str(&body)?)
 }
 
 const ARTIST_ALBUMS_PAGE_LIMIT: usize = 10;
@@ -1131,14 +1133,8 @@ pub fn format_retry_after(duration: Duration) -> String {
     }
 }
 
-fn log_api(message: &str) {
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(crate::config::debug_log_path("echo-debug-api.log"))
-    {
-        let _ = writeln!(file, "{} {message}", chrono::Utc::now().to_rfc3339());
-    }
+pub(crate) fn log_api(message: &str) {
+    crate::worker::debug_log::append_stamped("echo-debug-api.log", message);
 }
 
 #[cfg(test)]

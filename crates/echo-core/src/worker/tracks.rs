@@ -9,50 +9,29 @@ use crate::{
 
 use super::api::SpotifyWorker;
 
-pub async fn load_context_tracks(
-    spotify: Option<&SpotifyWorker>,
-    api: Option<&super::api::client::EchoSpotifyClient>,
-    context: TrackListContext,
-    tx: &mpsc::Sender<WorkerEvent>,
-) {
-    load_context_tracks_with_policy(spotify, api, context, tx, ContextTrackCachePolicy::UseCache)
-        .await;
-}
-
-pub async fn refresh_context_tracks(
-    spotify: Option<&SpotifyWorker>,
-    api: Option<&super::api::client::EchoSpotifyClient>,
-    context: TrackListContext,
-    tx: &mpsc::Sender<WorkerEvent>,
-) {
-    load_context_tracks_with_policy(spotify, api, context, tx, ContextTrackCachePolicy::Refresh)
-        .await;
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContextTrackCachePolicy {
     UseCache,
     Refresh,
 }
 
-async fn load_context_tracks_with_policy(
-    spotify: Option<&SpotifyWorker>,
-    api: Option<&super::api::client::EchoSpotifyClient>,
+pub fn spawn_load(
+    sp: SpotifyWorker,
+    api: Option<super::api::client::EchoSpotifyClient>,
     context: TrackListContext,
-    tx: &mpsc::Sender<WorkerEvent>,
+    tx: mpsc::Sender<WorkerEvent>,
     policy: ContextTrackCachePolicy,
 ) {
-    let Some(sp) = spotify else {
-        return;
-    };
-
-    if context.id == "LIKED_SONGS" {
-        load_liked_songs(api, context, tx, policy).await;
-    } else if context.is_album() {
-        load_album_tracks(sp, api, context, tx, policy).await;
-    } else {
-        load_playlist_tracks(sp, api, context, tx).await;
-    }
+    tokio::spawn(async move {
+        let api = api.as_ref();
+        if context.id == "LIKED_SONGS" {
+            load_liked_songs(api, context, &tx, policy).await;
+        } else if context.is_album() {
+            load_album_tracks(&sp, api, context, &tx, policy).await;
+        } else {
+            load_playlist_tracks(&sp, api, context, &tx).await;
+        }
+    });
 }
 
 async fn load_album_tracks(

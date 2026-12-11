@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use tokio::sync::mpsc;
 
 use crate::{events::WorkerEvent, models::DiscographyFilter};
@@ -8,10 +6,6 @@ use super::{
     api::client::{ArtistAlbumsCachePolicy, EchoSpotifyClient},
     errors::artist_retry_after_secs,
 };
-
-pub fn cancel_pending_artist_page(generation: &AtomicU64) {
-    generation.fetch_add(1, Ordering::SeqCst);
-}
 
 pub fn spawn_load_artist_page(
     api_client: Option<&EchoSpotifyClient>,
@@ -109,38 +103,12 @@ pub fn spawn_load_artist_albums(
     tx: mpsc::Sender<WorkerEvent>,
     artist_id: String,
     filter: DiscographyFilter,
+    policy: ArtistAlbumsCachePolicy,
     more: bool,
 ) {
-    let Some(api) = api_client.cloned() else {
-        return;
-    };
-    tokio::spawn(load_discography(
-        api,
-        tx,
-        artist_id,
-        filter,
-        ArtistAlbumsCachePolicy::UseCache,
-        more,
-    ));
-}
-
-pub fn spawn_refresh_artist_albums(
-    api_client: Option<&EchoSpotifyClient>,
-    tx: mpsc::Sender<WorkerEvent>,
-    artist_id: String,
-    filter: DiscographyFilter,
-) {
-    let Some(api) = api_client.cloned() else {
-        return;
-    };
-    tokio::spawn(load_discography(
-        api,
-        tx,
-        artist_id,
-        filter,
-        ArtistAlbumsCachePolicy::Refresh,
-        false,
-    ));
+    if let Some(api) = api_client.cloned() {
+        tokio::spawn(load_discography(api, tx, artist_id, filter, policy, more));
+    }
 }
 
 async fn load_discography(

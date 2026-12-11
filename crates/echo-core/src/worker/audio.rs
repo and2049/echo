@@ -81,14 +81,7 @@ pub(crate) fn log_output_config(kind: &str, device: &str, stream: &rodio::Output
 /// registers its Connect device makes every `/v1/me/player/play` call 404, so its fate has to
 /// be recoverable from the log directory alone.
 fn log_daemon(message: &str) {
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(crate::config::debug_log_path("echo-debug-fallback.log"))
-    {
-        let _ = writeln!(file, "{} {message}", chrono::Utc::now().to_rfc3339());
-    }
+    super::debug_log::append_stamped("echo-debug-fallback.log", message);
 }
 
 struct EchoRodioSink {
@@ -244,8 +237,6 @@ impl Sink for EchoRodioSink {
 
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_librespot_daemon(
-    _access_token: String,
-    device_name: String,
     tx: mpsc::Sender<WorkerEvent>,
     mixer_holder: Arc<parking_lot::Mutex<Option<Arc<dyn Mixer>>>>,
     spirc_holder: Arc<parking_lot::Mutex<Option<Spirc>>>,
@@ -391,7 +382,7 @@ pub async fn spawn_librespot_daemon(
                 // until the user happened to touch the volume keys. `disable_volume` tells Spotify
                 // clients not to offer a slider for this device, since volume is ours to handle.
                 let connect_config = ConnectConfig {
-                    name: device_name.clone(),
+                    name: DEVICE_NAME.to_string(),
                     initial_volume: volume_to_mixer(volume),
                     disable_volume: true,
                     ..Default::default()

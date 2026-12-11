@@ -2,7 +2,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     app::AppState,
-    events::{AppEvent, WorkerEvent},
+    events::{AppEvent, PlaybackSnapshot, WorkerEvent},
     image_tasks,
     models::PlaybackItem,
 };
@@ -48,33 +48,25 @@ pub fn handle_playback_started(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn handle_sync_playback_state(
     state: &mut AppState,
     app_tx: &mpsc::UnboundedSender<AppEvent>,
     worker_tx: &mpsc::Sender<WorkerEvent>,
-    is_playing: bool,
-    is_shuffled: bool,
-    repeat_mode: String,
-    _volume: Option<u32>,
-    device_name: String,
-    progress_ms: u32,
-    item: Option<PlaybackItem>,
-    context: Option<crate::models::PlayingContext>,
+    snapshot: PlaybackSnapshot,
 ) {
-    let keep_restored = item.is_none() && state.playback.pending_resume.is_some();
-    state.playback.is_shuffled = is_shuffled;
-    state.playback.repeat_mode = repeat_mode;
-    state.playback.device_name = device_name;
+    let keep_restored = snapshot.item.is_none() && state.playback.pending_resume.is_some();
+    state.playback.is_shuffled = snapshot.is_shuffled;
+    state.playback.repeat_mode = snapshot.repeat_mode;
+    state.playback.device_name = snapshot.device_name;
     if keep_restored {
         return;
     }
-    state.playback.is_playing = is_playing;
-    state.playback.progress_ms = progress_ms;
-    state.playback.playing_context = context;
+    state.playback.is_playing = snapshot.is_playing;
+    state.playback.progress_ms = snapshot.progress_ms;
+    state.playback.playing_context = snapshot.context;
     state.playback.playback_last_updated_at = Some(std::time::Instant::now());
 
-    if let Some(item) = item {
+    if let Some(item) = snapshot.item {
         if state.playback.playing_track_id.as_deref() != Some(item.id.as_str()) {
             state.playback.pending_resume = None;
         }
@@ -156,7 +148,7 @@ pub fn handle_lyrics_loaded(
 
 pub fn handle_audio_visualization_ready(
     state: &mut AppState,
-    shared_bands: std::sync::Arc<parking_lot::Mutex<[f32; 32]>>,
+    shared_bands: std::sync::Arc<parking_lot::Mutex<[f32; crate::worker::visualization::BANDS]>>,
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     flag.store(
@@ -271,14 +263,15 @@ mod tests {
             &mut state,
             &app_tx,
             &worker_tx,
-            false,
-            true,
-            "Context".to_string(),
-            None,
-            "echo-rs".to_string(),
-            0,
-            None,
-            None,
+            PlaybackSnapshot {
+                is_playing: false,
+                is_shuffled: true,
+                repeat_mode: "Context".to_string(),
+                device_name: "echo-rs".to_string(),
+                progress_ms: 0,
+                item: None,
+                context: None,
+            },
         );
 
         assert_eq!(state.playback.progress_ms, 500);
@@ -297,14 +290,15 @@ mod tests {
             &mut state,
             &app_tx,
             &worker_tx,
-            true,
-            false,
-            "Off".to_string(),
-            None,
-            "phone".to_string(),
-            7_000,
-            Some(item("b")),
-            None,
+            PlaybackSnapshot {
+                is_playing: true,
+                is_shuffled: false,
+                repeat_mode: "Off".to_string(),
+                device_name: "phone".to_string(),
+                progress_ms: 7_000,
+                item: Some(item("b")),
+                context: None,
+            },
         );
 
         assert_eq!(state.playback.playing_track_id.as_deref(), Some("b"));

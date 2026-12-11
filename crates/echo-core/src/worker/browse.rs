@@ -12,11 +12,7 @@ struct HomeRequest {
 impl Drop for HomeRequest {
     fn drop(&mut self) {
         let tx = self.tx.clone();
-        let event = WorkerEvent::HomeFeedFinished {
-            feed: self.feed,
-            range: None,
-            success: false,
-        };
+        let event = WorkerEvent::HomeFeedFinished(self.feed);
         tokio::spawn(async move {
             let _ = tx.send(event).await;
         });
@@ -33,21 +29,47 @@ const WHATS_NEW_MAX_ALBUMS: usize = 50;
 /// that a startup burst over every followed artist exhausted for hours at a time.
 const WHATS_NEW_ARTIST_PAUSE: std::time::Duration = std::time::Duration::from_millis(750);
 
+/// The client for a Home feed's task and the guard that reports the feed finished when the
+/// task ends. `None`, and the feed finished at once, when signed out.
+fn feed_request(
+    api_client: Option<EchoSpotifyClient>,
+    tx: &mpsc::Sender<WorkerEvent>,
+    feed: HomeFeed,
+) -> Option<(EchoSpotifyClient, HomeRequest)> {
+    let request = HomeRequest {
+        tx: tx.clone(),
+        feed,
+    };
+    Some((api_client?.third_party_only(), request))
+}
+
+/// Publishes a fetch's result; `Ok(None)` means an identical fetch in flight will.
+async fn send_loaded<T>(
+    tx: mpsc::Sender<WorkerEvent>,
+    result: anyhow::Result<Option<T>>,
+    loaded: impl FnOnce(T) -> WorkerEvent,
+    label: &str,
+    log_name: &str,
+) {
+    match result {
+        Ok(Some(value)) => {
+            let _ = tx.send(loaded(value)).await;
+        }
+        Ok(None) => {}
+        Err(e) => send_api_error(tx, label, log_name, e).await,
+    }
+}
+
 pub fn spawn_top_tracks(
     api_client: Option<EchoSpotifyClient>,
     tx: mpsc::Sender<WorkerEvent>,
     range: crate::models::TopItemsRange,
 ) {
-    let request = HomeRequest {
-        tx: tx.clone(),
-        feed: HomeFeed::TopTracks,
-    };
-    let Some(api) = api_client else {
+    let Some((api, request)) = feed_request(api_client, &tx, HomeFeed::TopTracks) else {
         return;
     };
     tokio::spawn(async move {
         let _request = request;
-        let api = api.third_party_only();
         let restored = range == crate::models::TopItemsRange::Medium
             && crate::config::AppConfig::with_cache(|cache| cache.top_tracks.is_some());
         let first_page_tx = tx.clone();
@@ -61,15 +83,9 @@ pub fn spawn_top_tracks(
                 let _ = tx.send(WorkerEvent::TopTracksLoaded(page)).await;
             });
         };
-        match api.top_tracks(range, on_first_page).await {
-            Ok(Some(tracks)) => {
-                let _ = tx.send(WorkerEvent::TopTracksLoaded(tracks)).await;
-            }
-            Ok(None) => {}
-            Err(e) => {
-                send_api_error(tx, "Top tracks", "top_tracks", e).await;
-            }
-        }
+        let result = api.top_tracks(range, on_first_page).await;
+        let loaded = WorkerEvent::TopTracksLoaded;
+        send_loaded(tx, result, loaded, "Top tracks", "top_tracks").await;
     });
 }
 
@@ -78,51 +94,30 @@ pub fn spawn_top_artists(
     tx: mpsc::Sender<WorkerEvent>,
     range: crate::models::TopItemsRange,
 ) {
-    let request = HomeRequest {
-        tx: tx.clone(),
-        feed: HomeFeed::TopArtists,
-    };
-    let Some(api) = api_client else {
+    let Some((api, request)) = feed_request(api_client, &tx, HomeFeed::TopArtists) else {
         return;
     };
     tokio::spawn(async move {
         let _request = request;
-        let api = api.third_party_only();
-        match api.top_artists(range).await {
-            Ok(Some(artists)) => {
-                let _ = tx.send(WorkerEvent::TopArtistsLoaded(artists)).await;
-            }
-            Ok(None) => {}
-            Err(e) => {
-                send_api_error(tx, "Top artists", "top_artists", e).await;
-            }
-        }
+        let result = api.top_artists(range).await;
+        let loaded = WorkerEvent::TopArtistsLoaded;
+        send_loaded(tx, result, loaded, "Top artists", "top_artists").await;
     });
 }
 
 pub fn spawn_recently_played(api_client: Option<EchoSpotifyClient>, tx: mpsc::Sender<WorkerEvent>) {
-    let request = HomeRequest {
-        tx: tx.clone(),
-        feed: HomeFeed::RecentlyPlayed,
-    };
-    let Some(api) = api_client else {
+    let Some((api, request)) = feed_request(api_client, &tx, HomeFeed::RecentlyPlayed) else {
         return;
     };
     tokio::spawn(async move {
         let _request = request;
-        let api = api.third_party_only();
-        match api.recently_played().await {
-            Ok(Some(tracks)) => {
-                let _ = tx.send(WorkerEvent::RecentlyPlayedLoaded(tracks)).await;
-            }
-            Ok(None) => {}
-            Err(e) => {
-                send_api_error(tx, "Recently played", "recently_played", e).await;
-            }
-        }
+        let result = api.recently_played().await;
+        let loaded = WorkerEvent::RecentlyPlayedLoaded;
+        send_loaded(tx, result, loaded, "Recently played", "recently_played").await;
     });
 }
 
+/// Not a Home feed of its own, so no finished report.
 pub fn spawn_followed_artists(
     api_client: Option<EchoSpotifyClient>,
     tx: mpsc::Sender<WorkerEvent>,
@@ -131,16 +126,9 @@ pub fn spawn_followed_artists(
         return;
     };
     tokio::spawn(async move {
-        let api = api.third_party_only();
-        match api.followed_artists().await {
-            Ok(Some(artists)) => {
-                let _ = tx.send(WorkerEvent::FollowedArtistsLoaded(artists)).await;
-            }
-            Ok(None) => {}
-            Err(e) => {
-                send_api_error(tx, "Followed artists", "followed_artists", e).await;
-            }
-        }
+        let result = api.third_party_only().followed_artists().await;
+        let loaded = WorkerEvent::FollowedArtistsLoaded;
+        send_loaded(tx, result, loaded, "Followed artists", "followed_artists").await;
     });
 }
 
@@ -179,16 +167,11 @@ pub fn spawn_set_artist_followed(
 /// The snapshots keep the stale persisted releases so a restored shelf never shrinks
 /// mid-walk; only the final list is the walk alone.
 pub fn spawn_whats_new(api_client: Option<EchoSpotifyClient>, tx: mpsc::Sender<WorkerEvent>) {
-    let request = HomeRequest {
-        tx: tx.clone(),
-        feed: HomeFeed::NewReleases,
-    };
-    let Some(api) = api_client else {
+    let Some((api, request)) = feed_request(api_client, &tx, HomeFeed::NewReleases) else {
         return;
     };
     tokio::spawn(async move {
         let _request = request;
-        let api = api.third_party_only();
         if let Some(albums) =
             crate::config::AppConfig::with_cache(crate::config::CacheData::get_whats_new)
         {
@@ -267,23 +250,21 @@ fn whats_new_cutoff() -> String {
 }
 
 pub fn spawn_recent_contexts(api_client: Option<EchoSpotifyClient>, tx: mpsc::Sender<WorkerEvent>) {
-    let request = HomeRequest {
-        tx: tx.clone(),
-        feed: HomeFeed::RecentContexts,
-    };
-    let Some(api) = api_client else {
+    let Some((api, request)) = feed_request(api_client, &tx, HomeFeed::RecentContexts) else {
         return;
     };
     tokio::spawn(async move {
         let _request = request;
-        match api.third_party_only().recent_contexts().await {
-            Ok(contexts) => {
-                let _ = tx.send(WorkerEvent::RecentContextsLoaded(contexts)).await;
-            }
-            Err(error) => {
-                send_api_error(tx, "Recently played contexts", "recent_contexts", error).await
-            }
-        }
+        let result = api.recent_contexts().await.map(Some);
+        let loaded = WorkerEvent::RecentContextsLoaded;
+        send_loaded(
+            tx,
+            result,
+            loaded,
+            "Recently played contexts",
+            "recent_contexts",
+        )
+        .await;
     });
 }
 
@@ -316,10 +297,7 @@ async fn send_api_error(
     err: anyhow::Error,
 ) {
     let message = api_request_error_message(&err);
-    let _ = std::fs::write(
-        crate::config::debug_log_path("echo-debug-api.log"),
-        format!("{log_name} err: {err:?}\n"),
-    );
+    super::api::client::log_api(&format!("{log_name} err: {err:?}"));
     let _ = tx
         .send(WorkerEvent::ApiRequestFailed {
             label: label.to_string(),
@@ -365,6 +343,23 @@ mod tests {
         let out = recent_releases(&albums, "2026-05-10");
         let ids: Vec<&str> = out.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, vec!["newer", "new"]);
+    }
+
+    #[tokio::test]
+    async fn an_api_error_is_appended_to_the_api_log_without_truncating_it() {
+        let marker = format!("earlier line {}", std::process::id());
+        super::super::api::client::log_api(&marker);
+        let (tx, mut rx) = mpsc::channel(1);
+        send_api_error(tx, "Top tracks", "top_tracks", anyhow::anyhow!("boom")).await;
+
+        let log =
+            std::fs::read_to_string(crate::config::debug_log_path("echo-debug-api.log")).unwrap();
+        assert!(log.contains(&marker));
+        assert!(log.contains("top_tracks err: boom"));
+        assert!(matches!(
+            rx.recv().await,
+            Some(WorkerEvent::ApiRequestFailed { .. })
+        ));
     }
 
     #[test]

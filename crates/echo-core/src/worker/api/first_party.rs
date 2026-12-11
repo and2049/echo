@@ -4,7 +4,7 @@ use librespot_core::{
 };
 use librespot_oauth::OAuthClientBuilder;
 use reqwest::header::RETRY_AFTER;
-use std::{io::Write, path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
 pub use super::rate_limit::{SpotifyRateLimitError, rate_limit_error};
@@ -74,15 +74,6 @@ impl SpotifySessionManager {
     }
 
     async fn session(&self) -> Result<Session> {
-        {
-            let guard = self.session.lock().await;
-            if let Some(session) = guard.as_ref()
-                && !session.is_invalid()
-            {
-                return Ok(session.clone());
-            }
-        }
-
         let mut guard = self.session.lock().await;
         if let Some(session) = guard.as_ref()
             && !session.is_invalid()
@@ -155,9 +146,7 @@ impl SpotifySessionManager {
     }
 
     fn cache_dir() -> Result<PathBuf> {
-        let mut cache_dir = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        cache_dir.push("echo");
-        cache_dir.push("spotify_session");
+        let cache_dir = crate::config::echo_config_root().join("spotify_session");
         std::fs::create_dir_all(&cache_dir)
             .context("Failed to create first-party Spotify session cache directory")?;
         Ok(cache_dir)
@@ -186,15 +175,15 @@ impl SpotifyWebApi {
     }
 
     pub async fn get_json(&self, url: &str) -> Result<serde_json::Value> {
-        let body = self.request(reqwest::Method::GET, url).await?;
+        let body = self.request(url).await?;
         Ok(serde_json::from_str(&body)?)
     }
 
-    async fn request(&self, method: reqwest::Method, url: &str) -> Result<String> {
+    async fn request(&self, url: &str) -> Result<String> {
         let mut refreshed_session = false;
 
         for attempt in 0..=2 {
-            match self.request_once(method.clone(), url).await {
+            match self.request_once(url).await {
                 Ok(value) => return Ok(value),
                 Err(SpotifyWebError::Unauthorized(message)) if !refreshed_session => {
                     append_api_log(&format!("401 retry url={url} err={message}"));
@@ -222,15 +211,11 @@ impl SpotifyWebApi {
         anyhow::bail!("Spotify Web API request failed after retries: {url}")
     }
 
-    async fn request_once(
-        &self,
-        method: reqwest::Method,
-        url: &str,
-    ) -> std::result::Result<String, SpotifyWebError> {
+    async fn request_once(&self, url: &str) -> std::result::Result<String, SpotifyWebError> {
         let access_token = self.session.bearer_token().await?;
         let response = self
             .client
-            .request(method, url)
+            .get(url)
             .bearer_auth(access_token)
             .send()
             .await?;
@@ -286,12 +271,6 @@ impl From<reqwest::Error> for SpotifyWebError {
     }
 }
 
-impl From<serde_json::Error> for SpotifyWebError {
-    fn from(value: serde_json::Error) -> Self {
-        Self::Other(value.into())
-    }
-}
-
 impl From<SpotifyWebError> for anyhow::Error {
     fn from(value: SpotifyWebError) -> Self {
         match value {
@@ -307,11 +286,16 @@ impl From<SpotifyWebError> for anyhow::Error {
 }
 
 fn append_api_log(message: &str) {
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(crate::config::debug_log_path("echo-debug-artist.log"))
-    {
-        let _ = writeln!(file, "{} {message}", chrono::Utc::now().to_rfc3339());
+    crate::worker::debug_log::append_stamped("echo-debug-artist.log", message);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_session_cache_lives_under_the_config_root() {
+        assert_eq!(
+            super::SpotifySessionManager::cache_dir().unwrap(),
+            crate::config::echo_config_root().join("spotify_session")
+        );
     }
 }

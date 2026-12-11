@@ -46,7 +46,6 @@ pub struct LocalPlaybackSnapshot {
     pub is_playing: bool,
     pub is_shuffled: bool,
     pub repeat_mode: String,
-    pub volume: u32,
     pub progress_ms: u32,
 }
 
@@ -68,6 +67,8 @@ struct OutputStreamFailure {
 
 #[derive(Clone, Debug)]
 pub enum LocalPlaybackTick {
+    /// Only the position moved, to this many milliseconds.
+    Progress(u32),
     Snapshot(LocalPlaybackSnapshot),
     OutputUnavailable {
         snapshot: LocalPlaybackSnapshot,
@@ -219,7 +220,7 @@ impl LocalPlaybackEngine {
             return Ok(Some(LocalPlaybackTick::Snapshot(self.snapshot())));
         }
 
-        Ok(Some(LocalPlaybackTick::Snapshot(self.snapshot())))
+        Ok(Some(LocalPlaybackTick::Progress(self.progress_ms())))
     }
 
     pub fn snapshot(&self) -> LocalPlaybackSnapshot {
@@ -229,13 +230,15 @@ impl LocalPlaybackEngine {
             is_playing: self.playing,
             is_shuffled: self.queue.shuffled,
             repeat_mode: self.queue.repeat_mode.as_label(),
-            volume: self.volume,
-            progress_ms: self
-                .sink
-                .as_ref()
-                .map(|sink| sink.get_pos().as_millis().try_into().unwrap_or(u32::MAX))
-                .unwrap_or(self.resume_position_ms),
+            progress_ms: self.progress_ms(),
         }
+    }
+
+    fn progress_ms(&self) -> u32 {
+        self.sink
+            .as_ref()
+            .map(|sink| sink.get_pos().as_millis().try_into().unwrap_or(u32::MAX))
+            .unwrap_or(self.resume_position_ms)
     }
 
     fn start_current(&mut self) -> LocalPlaybackResult<()> {
@@ -559,20 +562,9 @@ mod tests {
 
     fn track(id: &str) -> Track {
         Track {
-            explicit: false,
-            added_by: None,
-            id: id.to_string(),
             source: TrackSource::Local,
             local_path: Some(PathBuf::from(format!("/music/{id}.wav"))),
-            name: id.to_string(),
-            artist: "Artist".to_string(),
-            album: String::new(),
-            added_at: None,
-            duration_ms: 1_000,
-            image_url: None,
-            album_id: None,
-            artist_id: None,
-            artists: Vec::new(),
+            ..crate::worker::test_support::track(id)
         }
     }
 
@@ -710,6 +702,47 @@ mod tests {
         assert_eq!(engine.snapshot().progress_ms, 4_200);
         assert!(!engine.snapshot().is_playing);
         assert!(engine.output_unavailable);
+    }
+
+    #[test]
+    fn ticks_while_a_track_plays_report_only_its_progress() {
+        let (sink, _output) = Sink::new();
+        sink.append(rodio::source::Zero::new(2, 44_100));
+        let mut engine = LocalPlaybackEngine {
+            queue: queue(),
+            sink: Some(sink),
+            playing: true,
+            ..Default::default()
+        };
+
+        for _ in 0..10 {
+            assert!(matches!(
+                engine.tick(),
+                Ok(Some(LocalPlaybackTick::Progress(0)))
+            ));
+        }
+    }
+
+    // A finished track takes the same branch whether a next track starts or the queue ends;
+    // only the end is reachable here, as starting a track opens the audio device.
+    #[test]
+    fn the_end_of_the_queue_is_reported_once_in_full() {
+        let (sink, _output) = Sink::new();
+        let mut engine = LocalPlaybackEngine {
+            queue: LocalQueue::new(vec![track("a")], 0),
+            sink: Some(sink),
+            playing: true,
+            ..Default::default()
+        };
+
+        let Ok(Some(LocalPlaybackTick::Snapshot(snapshot))) = engine.tick() else {
+            panic!("the finished queue should be reported in full");
+        };
+        assert!(!snapshot.is_playing);
+        assert_eq!(snapshot.item.unwrap().id, "a");
+        for _ in 0..10 {
+            assert!(matches!(engine.tick(), Ok(None)));
+        }
     }
 
     #[test]

@@ -509,7 +509,7 @@ mod tests {
     use crate::models::LyricKind;
 
     /// A local LRCLIB that gives each request, in turn, one of `answers`, and reports the
-    /// paths it was asked for.
+    /// request targets (path and query) it was asked for.
     async fn lrclib(
         answers: Vec<impl Into<String>>,
     ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
@@ -529,9 +529,6 @@ mod tests {
                         .split_whitespace()
                         .nth(1)
                         .unwrap()
-                        .split('?')
-                        .next()
-                        .unwrap()
                         .to_owned(),
                 );
                 socket.write_all(answer.as_bytes()).await.unwrap();
@@ -539,6 +536,15 @@ mod tests {
             paths
         });
         (format!("http://{address}"), server)
+    }
+
+    /// The paths of the targets `server` was asked for, without their queries.
+    async fn paths(server: tokio::task::JoinHandle<Vec<String>>) -> Vec<String> {
+        let targets = server.await.unwrap();
+        targets
+            .iter()
+            .map(|target| target.split('?').next().unwrap().to_owned())
+            .collect()
     }
 
     const LIMITED: &str = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -581,7 +587,7 @@ mod tests {
         let lyrics = lookup(&client(), &api, &song()).await.unwrap().unwrap();
         assert_eq!(lyrics.kind, LyricKind::Synced);
         assert_eq!(lyrics.lines[0].start_ms, 1_000);
-        assert_eq!(server.await.unwrap(), ["/get"]);
+        assert_eq!(paths(server).await, ["/get"]);
     }
 
     #[tokio::test]
@@ -592,11 +598,11 @@ mod tests {
         let (api, server) = lrclib(vec![NOT_FOUND.to_owned(), found]).await;
         let lyrics = lookup(&client(), &api, &song()).await.unwrap().unwrap();
         assert_eq!(lyrics.kind, LyricKind::Unsynced);
-        assert_eq!(server.await.unwrap(), ["/get", "/search"]);
+        assert_eq!(paths(server).await, ["/get", "/search"]);
 
         let (api, server) = lrclib(vec![NOT_FOUND.to_owned(), answer("[]")]).await;
         assert_eq!(lookup(&client(), &api, &song()).await.unwrap(), None);
-        assert_eq!(server.await.unwrap(), ["/get", "/search"]);
+        assert_eq!(paths(server).await, ["/get", "/search"]);
     }
 
     #[tokio::test]
@@ -609,7 +615,7 @@ mod tests {
         let lyrics = lookup(&client(), &api, &song()).await.unwrap().unwrap();
         assert_eq!(lyrics.kind, LyricKind::Synced);
         assert_eq!(lyrics.lines[0].text, "A test line");
-        assert_eq!(server.await.unwrap(), ["/get", "/get", "/search"]);
+        assert_eq!(paths(server).await, ["/get", "/get", "/search"]);
     }
 
     #[tokio::test]
@@ -617,7 +623,7 @@ mod tests {
         let found = answer(r#"{"plainLyrics":"A test line"}"#);
         let (api, server) = lrclib(vec![UNAVAILABLE.to_owned(), found]).await;
         assert!(lookup(&client(), &api, &song()).await.unwrap().is_some());
-        assert_eq!(server.await.unwrap(), ["/get", "/get"]);
+        assert_eq!(paths(server).await, ["/get", "/get"]);
     }
 
     #[tokio::test]
@@ -629,7 +635,7 @@ mod tests {
         ])
         .await;
         assert!(lookup(&client(), &api, &song()).await.is_err());
-        assert_eq!(server.await.unwrap(), ["/get", "/get", "/search"]);
+        assert_eq!(paths(server).await, ["/get", "/get", "/search"]);
     }
 
     #[tokio::test]
@@ -644,7 +650,7 @@ mod tests {
                     .await
                     .unwrap();
             assert!(result.unwrap_err().to_string().contains("503"));
-            assert_eq!(server.await.unwrap(), ["/get"]);
+            assert_eq!(paths(server).await, ["/get"]);
         }
     }
 
@@ -669,18 +675,7 @@ mod tests {
 
     #[tokio::test]
     async fn names_are_cleaned_and_encoded_in_the_request() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let api = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = [0u8; 4096];
-            let len = socket.read(&mut bytes).await.unwrap();
-            let head = String::from_utf8_lossy(&bytes[..len]).into_owned();
-            let found = answer(r#"{"plainLyrics":"A test line"}"#);
-            socket.write_all(found.as_bytes()).await.unwrap();
-            head.split_whitespace().nth(1).unwrap().to_owned()
-        });
+        let (api, server) = lrclib(vec![answer(r#"{"plainLyrics":"A test line"}"#)]).await;
         let asked = request(
             "Rock & Roll (Remastered 2011)",
             "Beyoncé feat. Guest",
@@ -689,7 +684,7 @@ mod tests {
         lookup(&client(), &api, &asked).await.unwrap().unwrap();
         assert_eq!(
             server.await.unwrap(),
-            "/get?artist_name=Beyonc%C3%A9&track_name=Rock+%26+Roll&duration=61"
+            ["/get?artist_name=Beyonc%C3%A9&track_name=Rock+%26+Roll&duration=61"]
         );
     }
 

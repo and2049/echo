@@ -34,52 +34,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn volume_0_maps_to_mixer_0() {
-        assert_eq!(volume_to_mixer(0), 0);
-    }
-
-    #[test]
-    fn volume_100_maps_to_mixer_max() {
-        assert_eq!(volume_to_mixer(100), 65535);
-    }
-
-    #[test]
-    fn volume_50_maps_to_half_range() {
-        assert_eq!(volume_to_mixer(50), 32767);
-    }
-
-    #[test]
-    fn volume_boundary_u8_max_maps_without_overflow() {
+    fn mixer_volume_spans_the_u16_range_and_clamps_above_100() {
+        for (vol, mixer) in [(0, 0), (50, 32767), (100, 65535), (255, 65535)] {
+            assert_eq!(volume_to_mixer(vol), mixer, "volume {vol}");
+        }
+        // The largest UI volume as a u8 must not overflow on the way to the mixer.
         let vol: u8 = 100;
-        let mixer_vol = ((vol as u32 * 65535) / 100) as u16;
-        assert_eq!(mixer_vol, 65535);
+        assert_eq!(((vol as u32 * 65535) / 100) as u16, 65535);
         assert_eq!(volume_to_mixer(vol.into()), 65535);
     }
 
+    // 0 is silence and 100 unity gain, so full volume is bit-exact; 50 sits on librespot's
+    // curve at (0.5 * 0.9 + 0.1)^3 = 0.55^3 ≈ 0.166, about -15.6 dB.
     #[test]
-    fn volume_above_100_is_clamped() {
-        assert_eq!(volume_to_mixer(255), 65535);
-    }
-
-    #[test]
-    fn cubic_gain_0_is_silent() {
-        assert_eq!(cubic_gain(0), 0.0);
-    }
-
-    // The property this whole fix rests on: 100% is unity gain, so playback is bit-exact.
-    #[test]
-    fn cubic_gain_100_is_unity() {
-        assert_eq!(cubic_gain(100), 1.0);
-    }
-
-    #[test]
-    fn cubic_gain_above_100_is_clamped_to_unity() {
-        assert_eq!(cubic_gain(255), 1.0);
-    }
-
-    #[test]
-    fn cubic_gain_50_matches_librespot_curve() {
-        // (0.5 * 0.9 + 0.1)^3 = 0.55^3 ≈ 0.166, about -15.6 dB.
+    fn cubic_gain_is_silent_at_0_unity_from_100_and_cubic_between() {
+        for (vol, gain) in [(0, 0.0), (100, 1.0), (255, 1.0)] {
+            assert_eq!(cubic_gain(vol), gain, "volume {vol}");
+        }
         assert!((cubic_gain(50) - 0.166_375).abs() < 1e-6);
     }
 

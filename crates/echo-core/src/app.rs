@@ -181,7 +181,8 @@ pub struct PlaybackState {
     pub repeat_mode: String,
     pub volume: u32,
     pub previous_volume: Option<u32>,
-    pub audio_visualization: Option<std::sync::Arc<parking_lot::Mutex<[f32; 32]>>>,
+    pub audio_visualization:
+        Option<std::sync::Arc<parking_lot::Mutex<[f32; crate::worker::visualization::BANDS]>>>,
     pub enable_visualizer: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub current_lyrics: Option<crate::models::Lyrics>,
     pub current_lyric_track_id: Option<String>,
