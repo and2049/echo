@@ -45,15 +45,17 @@ impl DockIcon {
             return;
         }
         self.shown = Some(colors);
-        // 1024 px covers Finder's largest previews as well as the Dock. Rendering takes tens
-        // of milliseconds, so it runs off the main thread; AppKit is only touched back on it.
+        // Every size from 16 to 1024 px, so AppKit draws the coarser small-size record in
+        // Finder's list and column views instead of shrinking the 1024 px one. Rendering takes a
+        // few tens of milliseconds, so it runs off the main thread; AppKit is only touched back
+        // on it.
         self._render = Some(cx.spawn(async move |_, cx| {
-            let png: Result<Vec<u8>, String> = cx
+            let icns: Result<Vec<u8>, String> = cx
                 .background_executor()
-                .spawn(async move { echo_icon::render_png(colors, 1024) })
+                .spawn(async move { echo_icon::render_icns(colors) })
                 .await;
-            match png {
-                Ok(png) => apply(colors, &png),
+            match icns {
+                Ok(icns) => apply(colors, &icns),
                 Err(e) => eprintln!("echo: could not render the app icon: {e}"),
             }
         }));
@@ -80,10 +82,10 @@ fn icon_colors(theme: &ResolvedTheme) -> echo_icon::IconColors {
     }
 }
 
-/// Shows `png` as the live Dock icon and, when running from an app bundle, saves it onto the
+/// Shows `icns` as the live Dock icon and, when running from an app bundle, saves it onto the
 /// bundle so it outlives this process.
 #[cfg(target_os = "macos")]
-fn apply(colors: echo_icon::IconColors, png: &[u8]) {
+fn apply(colors: echo_icon::IconColors, icns: &[u8]) {
     use objc2::AllocAnyThread as _;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSImage};
@@ -94,7 +96,7 @@ fn apply(colors: echo_icon::IconColors, png: &[u8]) {
         eprintln!("echo: app icon update ran off the main thread; skipped");
         return;
     };
-    let data = NSData::with_bytes(png);
+    let data = NSData::with_bytes(icns);
     let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
         eprintln!("echo: AppKit could not decode the rendered app icon");
         return;
