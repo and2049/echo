@@ -45,10 +45,8 @@ pub fn apply_worker_event(
         } => {
             crate::intent::apply_playlist_details(state, &id, &name, &description, public);
         }
-        WorkerEvent::PlaylistOperationCompleted { key, name } => {
-            let message =
-                crate::i18n::t(key, &state.ui.library_config.language).replace("{}", &name);
-            misc::set_timed_status(state, message, 3);
+        WorkerEvent::PlaylistOperationCompleted(message) => {
+            misc::set_timed_status(state, state.t(message), 3);
         }
         WorkerEvent::RecentContextsLoaded(contexts) => state.data.recent_contexts = contexts,
         WorkerEvent::HomeFeedFinished(feed) => {
@@ -58,9 +56,7 @@ pub fn apply_worker_event(
         WorkerEvent::SpotifyReauthorizationRequired => {
             auth::handle_reauthorization_required(state, app_tx)
         }
-        WorkerEvent::SpotifyAuthenticationFailed { message } => {
-            auth::handle_failure(state, message)
-        }
+        WorkerEvent::SpotifyAuthenticationFailed(message) => auth::handle_failure(state, message),
         WorkerEvent::UserIdentityLoaded(user_id) => auth::handle_user_identity(state, user_id),
         WorkerEvent::ForceContextRefresh => misc::handle_force_context_refresh(state, app_tx),
         WorkerEvent::ApiRequestFailed { label, message } => {

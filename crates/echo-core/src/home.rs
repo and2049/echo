@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     app::AppState,
     config::{CacheData, stale_value},
+    i18n::{Key, keys},
     models::{Album, Artist, Playlist, TopItemsRange, Track},
 };
 
@@ -117,14 +118,14 @@ impl HomeShelfKind {
         Self::TopSongs,
         Self::NewReleases,
     ];
-    pub fn title_key(self) -> &'static str {
+    pub fn title_key(self) -> Key {
         match self {
-            Self::QuickPicks => "desktop.home_quick_picks",
-            Self::MadeForYou => "desktop.home_made_for_you",
-            Self::RecentlyPlayed => "desktop.home_recently_played",
-            Self::TopArtists => "desktop.home_top_artists",
-            Self::TopSongs => "desktop.home_top_songs",
-            Self::NewReleases => "desktop.home_new_releases",
+            Self::QuickPicks => keys::desktop::HOME_QUICK_PICKS,
+            Self::MadeForYou => keys::desktop::HOME_MADE_FOR_YOU,
+            Self::RecentlyPlayed => keys::desktop::HOME_RECENTLY_PLAYED,
+            Self::TopArtists => keys::desktop::HOME_TOP_ARTISTS,
+            Self::TopSongs => keys::desktop::HOME_TOP_SONGS,
+            Self::NewReleases => keys::desktop::HOME_NEW_RELEASES,
         }
     }
 }
@@ -134,15 +135,15 @@ pub struct HomeShelf {
     pub items: Vec<HomeItem>,
 }
 
-pub fn greeting_key(hour: u32) -> &'static str {
+pub fn greeting_key(hour: u32) -> Key {
     match hour {
-        5..=11 => "desktop.home_morning",
-        12..=17 => "desktop.home_afternoon",
-        _ => "desktop.home_evening",
+        5..=11 => keys::desktop::HOME_MORNING,
+        12..=17 => keys::desktop::HOME_AFTERNOON,
+        _ => keys::desktop::HOME_EVENING,
     }
 }
 
-pub fn local_greeting_key() -> &'static str {
+pub fn local_greeting_key() -> Key {
     use chrono::Timelike;
     greeting_key(chrono::Local::now().hour())
 }
@@ -290,12 +291,15 @@ pub fn home_shelves(state: &AppState) -> Vec<HomeShelf> {
         );
     }
     let mut quick = vec![HomeItem {
-        id: "LIKED_SONGS".into(),
+        id: crate::models::BuiltInList::LikedSongs.id().into(),
         kind: HomeItemKind::Playlist,
         owner_id: state.data.user_id.clone(),
         ..Default::default()
     }];
-    let mut seen = HashSet::from([(HomeItemKind::Playlist, "LIKED_SONGS".to_string())]);
+    let mut seen = HashSet::from([(
+        HomeItemKind::Playlist,
+        crate::models::BuiltInList::LikedSongs.id().to_string(),
+    )]);
     quick.extend(
         recent
             .iter()
@@ -416,15 +420,15 @@ mod tests {
             assert_eq!(
                 greeting_key(hour),
                 if (5..12).contains(&hour) {
-                    "desktop.home_morning"
+                    keys::desktop::HOME_MORNING
                 } else if (12..18).contains(&hour) {
-                    "desktop.home_afternoon"
+                    keys::desktop::HOME_AFTERNOON
                 } else {
-                    "desktop.home_evening"
+                    keys::desktop::HOME_EVENING
                 }
             );
         }
-        assert_eq!(greeting_key(24), "desktop.home_evening");
+        assert_eq!(greeting_key(24), keys::desktop::HOME_EVENING);
     }
 
     #[test]
@@ -555,9 +559,11 @@ mod tests {
         assert_eq!(shelves[4].items.len(), 12);
         assert!(shelves[4].items[0].track.is_some());
         assert_eq!(shelves[5].items.len(), 12);
-        for shelf in &shelves {
-            assert!(shelf.kind.title_key().starts_with("desktop.home_"));
-        }
+        let titles: HashSet<_> = shelves
+            .iter()
+            .map(|shelf| crate::i18n::t(shelf.kind.title_key(), "en"))
+            .collect();
+        assert_eq!(titles.len(), shelves.len());
         state.data.playlists[0].owner_id = "user".into();
         assert!(
             !home_shelves(&state)

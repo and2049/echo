@@ -1,3 +1,4 @@
+use crate::i18n::{Key, keys};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -137,12 +138,12 @@ impl DiscographyFilter {
         }
     }
 
-    pub fn label_key(self) -> &'static str {
+    pub fn label_key(self) -> Key {
         match self {
-            Self::All => "ui.discography_all",
-            Self::Albums => "ui.discography_albums",
-            Self::Singles => "ui.discography_singles",
-            Self::AppearsOn => "ui.discography_appears_on",
+            Self::All => keys::ui::DISCOGRAPHY_ALL,
+            Self::Albums => keys::ui::DISCOGRAPHY_ALBUMS,
+            Self::Singles => keys::ui::DISCOGRAPHY_SINGLES,
+            Self::AppearsOn => keys::ui::DISCOGRAPHY_APPEARS_ON,
         }
     }
 
@@ -354,6 +355,64 @@ pub enum BrowseNode {
     RecentlyPlayed,
 }
 
+/// The lists echo provides itself rather than the service or the user naming them. Their ids
+/// are stored in sessions and config, so they stay fixed while the shown title follows the
+/// configured language.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum BuiltInList {
+    LikedSongs,
+    TopTracks,
+    TopArtists,
+    RecentlyPlayed,
+    LocalMusic,
+}
+
+impl BuiltInList {
+    pub const ALL: [Self; 5] = [
+        Self::LikedSongs,
+        Self::TopTracks,
+        Self::TopArtists,
+        Self::RecentlyPlayed,
+        Self::LocalMusic,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::LikedSongs => "LIKED_SONGS",
+            Self::TopTracks => "TOP_TRACKS",
+            Self::TopArtists => "TOP_ARTISTS",
+            Self::RecentlyPlayed => "RECENTLY_PLAYED",
+            Self::LocalMusic => "local-library",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|list| list.id() == id)
+    }
+
+    /// True for the library rows echo synthesizes, Liked Songs and the local library. They
+    /// cannot be pinned, dragged, deleted or followed like playlists.
+    pub fn is_fixed_library_row(id: &str) -> bool {
+        id == Self::LikedSongs.id() || id == Self::LocalMusic.id()
+    }
+
+    pub fn title_key(self) -> Key {
+        match self {
+            Self::LikedSongs => keys::library::LIKED_SONGS,
+            Self::TopTracks => keys::library::TOP_TRACKS,
+            Self::TopArtists => keys::library::TOP_ARTISTS,
+            Self::RecentlyPlayed => keys::library::RECENTLY_PLAYED,
+            Self::LocalMusic => keys::library::LOCAL_MUSIC,
+        }
+    }
+
+    /// The title stored with a context built without a language at hand. Frontends show
+    /// [`Self::title_key`] instead, so this only reaches persisted metadata.
+    pub fn default_title(self) -> String {
+        crate::i18n::Locale::English.t(self.title_key())
+    }
+}
+
 /// The `time_range` window for the `/me/top/*` endpoints.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -485,8 +544,8 @@ impl TrackListContext {
 
     pub fn local_library() -> Self {
         Self {
-            id: "local-library".to_string(),
-            title: "Local Music".to_string(),
+            id: BuiltInList::LocalMusic.id().to_string(),
+            title: BuiltInList::LocalMusic.default_title(),
             subtitle: String::new(),
             owner_id: None,
             image_url: None,
@@ -1002,6 +1061,24 @@ pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn built_in_lists_round_trip_their_ids_and_translate_their_titles() {
+        for list in BuiltInList::ALL {
+            assert_eq!(BuiltInList::from_id(list.id()), Some(list));
+            assert_eq!(list.default_title(), crate::i18n::t(list.title_key(), "en"));
+            assert_ne!(
+                crate::i18n::t(list.title_key(), "zh-CN"),
+                list.default_title()
+            );
+        }
+        assert_eq!(BuiltInList::from_id("liked_songs"), None);
+        assert_eq!(BuiltInList::from_id(""), None);
+        assert_eq!(
+            TrackListContext::local_library().title,
+            BuiltInList::LocalMusic.default_title()
+        );
+    }
 
     fn timed(starts: &[u32]) -> Lyrics {
         Lyrics::synced(

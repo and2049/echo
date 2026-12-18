@@ -1,16 +1,24 @@
 use super::*;
 
-pub const SORT_OPTIONS: &[(&str, &str, Option<echo_core::app::TrackSort>)] = {
+pub const SORT_OPTIONS: &[(Key, &str, Option<echo_core::app::TrackSort>)] = {
     use echo_core::app::TrackSort as Sort;
     &[
-        ("desktop.sort.original", "original", Some(Sort::Original)),
-        ("desktop.sort.title", "title", Some(Sort::Title)),
-        ("ui.artist", "artist", Some(Sort::Artist)),
-        ("ui.album", "album", Some(Sort::Album)),
-        ("ui.duration", "duration", Some(Sort::Duration)),
-        ("desktop.sort.added", "added", Some(Sort::Added)),
-        ("desktop.context.added_by", "addedby", Some(Sort::AddedBy)),
-        ("desktop.sort.reverse", "reverse", None),
+        (
+            keys::desktop::sort::ORIGINAL,
+            "original",
+            Some(Sort::Original),
+        ),
+        (keys::desktop::sort::TITLE, "title", Some(Sort::Title)),
+        (keys::ui::ARTIST, "artist", Some(Sort::Artist)),
+        (keys::ui::ALBUM, "album", Some(Sort::Album)),
+        (keys::ui::DURATION, "duration", Some(Sort::Duration)),
+        (keys::desktop::sort::ADDED, "added", Some(Sort::Added)),
+        (
+            keys::desktop::context::ADDED_BY,
+            "addedby",
+            Some(Sort::AddedBy),
+        ),
+        (keys::desktop::sort::REVERSE, "reverse", None),
     ]
 };
 
@@ -64,8 +72,8 @@ pub fn sort_menu(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEleme
                     SORT_OPTIONS
                         .iter()
                         .enumerate()
-                        .map(|(ix, (label_key, arg, sort))| {
-                            let label = tr(&app.state, label_key);
+                        .map(|(ix, (key, arg, sort))| {
+                            let label = tr(&app.state, *key);
                             // `reverse` flips the current order rather than naming one, so it never
                             // shows the active marker.
                             let is_active = *sort == Some(active);
@@ -115,7 +123,7 @@ fn track_columns(state: &echo_core::app::AppState) -> TrackColumns {
         date: context.is_some_and(|context| {
             context.kind == echo_core::models::TrackListContextKind::Playlist
         }),
-        heart: context.is_none_or(|context| context.id != "LIKED_SONGS"),
+        heart: context.is_none_or(|context| context.id != BuiltInList::LikedSongs.id()),
     }
 }
 
@@ -131,13 +139,13 @@ fn context_hero(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElemen
         .unwrap_or(&no_details);
     let c = app.colors();
     let label = tr(state, details.label_key(context));
-    let title = SharedString::from(context.title.clone());
+    let title = list_title(state, &context.id, &context.title);
     let description = details.description.clone();
     let summary = SharedString::from(header_summary(
         context,
         details,
         &state.data.tracks,
-        &|key| tr(state, key).to_string(),
+        &|message| state.t(message),
     ));
     let playing = echo_core::intent::active_context_is_playing(state) && state.playback.is_playing;
     let shuffled =
@@ -300,14 +308,14 @@ fn track_column_headers(
         .child(cell(TrackSort::Original, "#".into(), Some(32.0), 0.0))
         .child(cell(
             TrackSort::Title,
-            tr(&app.state, "desktop.context.title"),
+            tr(&app.state, keys::desktop::context::TITLE),
             None,
             2.0,
         ))
         .when(columns.album, |el| {
             el.child(cell(
                 TrackSort::Album,
-                tr(&app.state, "desktop.context.album_column"),
+                tr(&app.state, keys::desktop::context::ALBUM_COLUMN),
                 None,
                 1.5,
             ))
@@ -315,7 +323,7 @@ fn track_column_headers(
         .when(columns.added_by, |el| {
             el.child(cell(
                 TrackSort::AddedBy,
-                tr(&app.state, "desktop.context.added_by"),
+                tr(&app.state, keys::desktop::context::ADDED_BY),
                 None,
                 1.0,
             ))
@@ -323,7 +331,7 @@ fn track_column_headers(
         .when(columns.date, |el| {
             el.child(cell(
                 TrackSort::Added,
-                tr(&app.state, "desktop.context.date_added"),
+                tr(&app.state, keys::desktop::context::DATE_ADDED),
                 None,
                 1.0,
             ))
@@ -437,7 +445,7 @@ pub(super) fn track_list(
         })
         .child(track_column_headers(app, columns, cx))
         .child(if loading {
-            centered_note(muted, tr(&app.state, "desktop.loading"))
+            centered_note(muted, tr(&app.state, keys::desktop::LOADING))
         } else {
             uniform_list(
                 "track-rows",
@@ -477,7 +485,12 @@ fn track_page_header(app: &mut EchoApp, wide: bool, cx: &mut Context<EchoApp>) -
         .data
         .active_tracklist_context
         .as_ref()
-        .map(|context| (context.title.clone(), context.subtitle.clone()))
+        .map(|context| {
+            (
+                list_title(&app.state, &context.id, &context.title),
+                context.subtitle.clone(),
+            )
+        })
         .unwrap_or_default();
 
     let header_image = app.header_cover();
@@ -486,7 +499,7 @@ fn track_page_header(app: &mut EchoApp, wide: bool, cx: &mut Context<EchoApp>) -
         .data
         .active_tracklist_context
         .as_ref()
-        .is_some_and(|context| context.id == "TOP_TRACKS");
+        .is_some_and(|context| context.id == BuiltInList::TopTracks.id());
 
     div()
         .flex_none()
@@ -510,7 +523,7 @@ fn track_page_header(app: &mut EchoApp, wide: bool, cx: &mut Context<EchoApp>) -
                         .text_lg()
                         .text_color(fg)
                         .truncate()
-                        .child(SharedString::from(context_title)),
+                        .child(context_title),
                 )
                 .when(wide, |el| {
                     el.child(
@@ -669,7 +682,7 @@ fn track_rows(
                                                             .text_color(c.muted)
                                                             .child(tr(
                                                                 &app.state,
-                                                                "desktop.context.explicit",
+                                                                keys::desktop::context::EXPLICIT,
                                                             )),
                                                     )
                                                 })
@@ -721,7 +734,7 @@ fn track_rows(
                                     echo_core::context_details::format_added_at_with(
                                         now,
                                         track.added_at.as_deref().unwrap_or_default(),
-                                        &|key| tr(&app.state, key).to_string(),
+                                        &|message| app.state.t(message),
                                     ),
                                 )
                                 .min_w_0(),

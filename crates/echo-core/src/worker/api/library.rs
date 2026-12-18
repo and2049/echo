@@ -1,5 +1,5 @@
 use super::SpotifyWorker;
-use crate::models::{Playlist, Track, TrackSource};
+use crate::models::{BuiltInList, Playlist, Track, TrackSource};
 use anyhow::Result;
 use rspotify::model::Id;
 use rspotify::prelude::*;
@@ -67,7 +67,7 @@ impl SpotifyWorker {
     }
 
     pub async fn fetch_tracks(&self, playlist_id: &str) -> Result<Vec<Track>> {
-        if playlist_id == "LIKED_SONGS" {
+        if playlist_id == BuiltInList::LikedSongs.id() {
             use futures_util::StreamExt;
             let stream = self.client.current_user_saved_tracks(None);
             let mut out = Vec::new();

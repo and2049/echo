@@ -78,7 +78,7 @@ pub(super) fn setup_view(
                     div()
                         .text_lg()
                         .text_color(c.fg)
-                        .child(tr(&app.state, "desktop.setup.title")),
+                        .child(tr(&app.state, keys::desktop::setup::TITLE)),
                 )
                 .child(
                     div()
@@ -87,8 +87,8 @@ pub(super) fn setup_view(
                         .gap_1()
                         .text_sm()
                         .text_color(c.muted)
-                        .child(tr(&app.state, "desktop.setup.step1"))
-                        .child(tr(&app.state, "desktop.setup.step2"))
+                        .child(tr(&app.state, keys::desktop::setup::STEP1))
+                        .child(tr(&app.state, keys::desktop::setup::STEP2))
                         .child(
                             div()
                                 .id("setup-redirect-uri")
@@ -125,14 +125,14 @@ pub(super) fn setup_view(
                                         .child(tr(
                                             &app.state,
                                             if uri_copied {
-                                                "desktop.setup.copied"
+                                                keys::desktop::setup::COPIED
                                             } else {
-                                                "desktop.setup.copy"
+                                                keys::desktop::setup::COPY
                                             },
                                         )),
                                 ),
                         )
-                        .child(tr(&app.state, "desktop.setup.step3")),
+                        .child(tr(&app.state, keys::desktop::setup::STEP3)),
                 )
                 .child(
                     div()
@@ -144,17 +144,17 @@ pub(super) fn setup_view(
                         .on_click(|_event, _window, _cx| {
                             let _ = webbrowser::open("https://developer.spotify.com/dashboard");
                         })
-                        .child(tr(&app.state, "desktop.setup.dashboard")),
+                        .child(tr(&app.state, keys::desktop::setup::DASHBOARD)),
                 )
                 .child(field(
                     "setup-client-id",
-                    tr(&app.state, "desktop.setup.client_id"),
+                    tr(&app.state, keys::desktop::setup::CLIENT_ID),
                     &app.setup_id_field,
                     false,
                 ))
                 .child(field(
                     "setup-client-secret",
-                    tr(&app.state, "desktop.setup.client_secret"),
+                    tr(&app.state, keys::desktop::setup::CLIENT_SECRET),
                     &app.setup_secret_field,
                     true,
                 ))
@@ -178,7 +178,7 @@ pub(super) fn setup_view(
                         .on_click(cx.listener(|this: &mut EchoApp, _event, _window, cx| {
                             this.run(cx, echo_core::intent::submit_setup_credentials);
                         }))
-                        .child(tr(&app.state, "desktop.setup.save")),
+                        .child(tr(&app.state, keys::desktop::setup::SAVE)),
                 ),
         )
 }

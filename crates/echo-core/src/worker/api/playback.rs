@@ -1,6 +1,6 @@
 use super::SpotifyWorker;
 use crate::events::PlaybackSnapshot;
-use crate::models::{PlaybackItem, PlayingContext, Track, TrackSource};
+use crate::models::{BuiltInList, PlaybackItem, PlayingContext, Track, TrackSource};
 use anyhow::Result;
 use rspotify::AuthCodeSpotify;
 use rspotify::model::Id;
@@ -323,7 +323,7 @@ impl SpotifyWorker {
     }
 
     async fn play_context_inner(&mut self, context_id: &str, is_album: bool) -> Result<()> {
-        if context_id == "LIKED_SONGS" {
+        if context_id == BuiltInList::LikedSongs.id() {
             // The first 100, as before the whole list was stored, so the play request stays
             // small; the network is only asked while the first sync has nothing yet.
             let mut ids: Vec<String> = crate::liked_songs::LikedSongs::inspect(|liked| {
@@ -393,7 +393,7 @@ impl SpotifyWorker {
     ) -> Result<()> {
         let target_device = self.require_device_id().await?;
 
-        if context_id == "LIKED_SONGS" {
+        if context_id == BuiltInList::LikedSongs.id() {
             let track_uri =
                 rspotify::model::PlayableId::Track(rspotify::model::TrackId::from_id(track_id)?);
             let res = self

@@ -22,9 +22,13 @@ pub fn context_menu(
     let mut items: Vec<(SharedString, MenuAction, bool)> = Vec::new();
     if app.state.ui.active_library_tab == LibraryTab::Albums {
         if app.state.data.saved_albums.get(menu.index).is_some() {
-            items.push((tr(&app.state, "desktop.menu.open"), MenuAction::Open, false));
             items.push((
-                tr(&app.state, "desktop.menu.remove_library"),
+                tr(&app.state, keys::desktop::menu::OPEN),
+                MenuAction::Open,
+                false,
+            ));
+            items.push((
+                tr(&app.state, keys::desktop::menu::REMOVE_LIBRARY),
                 MenuAction::RemoveAlbum,
                 true,
             ));
@@ -33,20 +37,24 @@ pub fn context_menu(
         match node {
             LibraryNode::Folder(_) => {
                 items.push((
-                    tr(&app.state, "desktop.menu.rename"),
+                    tr(&app.state, keys::desktop::menu::RENAME),
                     MenuAction::Rename,
                     false,
                 ));
                 items.push((
-                    tr(&app.state, "desktop.menu.delete_folder"),
+                    tr(&app.state, keys::desktop::menu::DELETE_FOLDER),
                     MenuAction::DeleteFolder,
                     true,
                 ));
             }
             LibraryNode::SpotifyFolder { .. } => {}
             LibraryNode::Playlist { playlist, indent } => {
-                items.push((tr(&app.state, "desktop.menu.open"), MenuAction::Open, false));
-                let special = playlist.id == "LIKED_SONGS" || playlist.id == "local-library";
+                items.push((
+                    tr(&app.state, keys::desktop::menu::OPEN),
+                    MenuAction::Open,
+                    false,
+                ));
+                let special = BuiltInList::is_fixed_library_row(&playlist.id);
                 let local = playlist.id.starts_with("local-playlist:");
                 if !special {
                     let pinned = app.state.ui.library_config.pinned.contains(&playlist.id);
@@ -54,9 +62,9 @@ pub fn context_menu(
                         tr(
                             &app.state,
                             if pinned {
-                                "desktop.menu.unpin"
+                                keys::desktop::menu::UNPIN
                             } else {
-                                "desktop.menu.pin"
+                                keys::desktop::menu::PIN
                             },
                         ),
                         MenuAction::TogglePin,
@@ -65,20 +73,20 @@ pub fn context_menu(
                 }
                 if local {
                     items.push((
-                        tr(&app.state, "desktop.menu.rename"),
+                        tr(&app.state, keys::desktop::menu::RENAME),
                         MenuAction::Rename,
                         false,
                     ));
                 } else if echo_core::intent::owns_playlist(&app.state, &playlist.id) {
                     items.push((
-                        tr(&app.state, "desktop.edit_details"),
+                        tr(&app.state, keys::desktop::EDIT_DETAILS),
                         MenuAction::EditDetails,
                         false,
                     ));
                 }
                 if *indent >= 1 && !app.state.in_spotify_folder(&playlist.id) {
                     items.push((
-                        tr(&app.state, "desktop.menu.remove_folder"),
+                        tr(&app.state, keys::desktop::menu::REMOVE_FOLDER),
                         MenuAction::RemoveFromFolder,
                         false,
                     ));
@@ -86,7 +94,7 @@ pub fn context_menu(
                 let own = app.state.data.user_id.as_ref() == Some(&playlist.owner_id);
                 if local || (!special && own) {
                     items.push((
-                        tr(&app.state, "desktop.menu.delete_playlist"),
+                        tr(&app.state, keys::desktop::menu::DELETE_PLAYLIST),
                         MenuAction::DeletePlaylist,
                         true,
                     ));
@@ -167,7 +175,7 @@ pub fn track_menu_items(app: &EchoApp) -> Vec<(SharedString, TrackMenuItem, bool
             .is_some_and(|context| context.can_modify_playlist(app.state.data.user_id.as_ref()))
     {
         items.push((
-            tr(&app.state, "desktop.menu.remove_playlist"),
+            tr(&app.state, keys::desktop::menu::REMOVE_PLAYLIST),
             TrackMenuItem::RemoveFromPlaylist,
             true,
         ));
@@ -305,7 +313,7 @@ pub(super) fn playlist_submenu(
     let c = app.colors();
 
     let bounds = app.submenu_bounds.clone();
-    let local_label = tr(&app.state, "ui.local");
+    let local_label = tr(&app.state, keys::ui::LOCAL);
     let choices = playlist_choices(&app.state);
 
     menu_placement(
@@ -372,7 +380,7 @@ pub(super) fn playlist_choices(state: &echo_core::app::AppState) -> Vec<(SharedS
     let choices = echo_core::action_menu::filtered_playlist_add_choices(state)
         .into_iter()
         .map(|(_, playlist)| (playlist.name.into(), playlist.owner_id == "local"));
-    std::iter::once((tr(state, "desktop.new_playlist"), false))
+    std::iter::once((tr(state, keys::desktop::NEW_PLAYLIST), false))
         .chain(choices)
         .collect()
 }

@@ -52,14 +52,10 @@ pub fn spawn_sync(
         if let Err(error) = sync(&api, &tx, force_head).await {
             log(&format!("liked_songs sync stopped err={error:#}"));
             if report_errors {
-                // The gate's cooldown message already carries the remaining time.
-                let message = match error.to_string() {
-                    message if message.starts_with("rate limited") => message,
-                    _ => super::errors::api_request_error_message(&error),
-                };
+                let message = super::errors::api_request_error_message(&error);
                 let _ = tx
                     .send(WorkerEvent::ApiRequestFailed {
-                        label: "Liked Songs".to_string(),
+                        label: crate::i18n::keys::library::LIKED_SONGS.into(),
                         message,
                     })
                     .await;

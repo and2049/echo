@@ -3,6 +3,7 @@ use tokio::sync::mpsc;
 use crate::{
     app::{self, AppState},
     events::WorkerEvent,
+    i18n::keys,
     image_tasks,
     models::{DiscographyFilter, DiscographyPage},
 };
@@ -82,9 +83,9 @@ pub fn handle_albums_load_failed(state: &mut AppState, artist_id: String, messag
     {
         state.data.artist_albums_loading = false;
         let status = if message == "refresh already in progress" {
-            "Artist albums refresh already in progress.".to_string()
+            state.t(keys::messages::ARTIST_REFRESH_IN_PROGRESS)
         } else {
-            format!("Artist albums failed: {message}")
+            state.t(keys::messages::artist_albums_failed(message))
         };
         state.set_status(status, 5);
     }
@@ -97,13 +98,11 @@ pub fn handle_albums_rate_limited(state: &mut AppState, artist_id: String, retry
         let has_cached_albums = !data.albums.is_empty();
         state.data.artist_albums_loading = false;
         let message = if has_cached_albums {
-            format!(
-                "Artist albums rate limited. Showing cached albums. Try again in {retry_after_secs}s."
-            )
+            keys::messages::artist_albums_rate_limited_cached(retry_after_secs)
         } else {
-            format!("Artist albums rate limited. Try again in {retry_after_secs}s.")
+            keys::messages::artist_albums_rate_limited(retry_after_secs)
         };
-        state.set_status(message, 5);
+        state.set_status(state.t(message), 5);
     }
 }
 

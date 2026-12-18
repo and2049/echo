@@ -64,11 +64,11 @@ pub(super) fn lyric_status(app: &EchoApp, muted: Hsla) -> Option<AnyElement> {
     let playback = &app.state.playback;
     use echo_core::models::LyricKind;
     let key = if playback.is_fetching_lyrics {
-        "desktop.loading_lyrics"
+        keys::desktop::LOADING_LYRICS
     } else {
         match playback.current_lyrics.as_ref().map(|lyrics| lyrics.kind) {
-            None => "desktop.no_lyrics",
-            Some(LyricKind::Instrumental) => "desktop.instrumental",
+            None => keys::desktop::NO_LYRICS,
+            Some(LyricKind::Instrumental) => keys::desktop::INSTRUMENTAL,
             Some(LyricKind::Synced | LyricKind::Unsynced) => return None,
         }
     };

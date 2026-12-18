@@ -8,10 +8,11 @@
 use crate::app::{ActiveView, AppMode, AppState, SearchTab};
 use crate::config::{Scheme, ThemeMode};
 use crate::events::AppEvent;
+use crate::i18n::keys;
 mod playlist;
 use crate::models::{
-    Artist, DiscographyFilter, LibraryNode, PlaybackTarget, PlayingContext, SearchTrack, Track,
-    TrackListContext, TrackSource,
+    Artist, BuiltInList, DiscographyFilter, LibraryNode, PlaybackTarget, PlayingContext,
+    SearchTrack, Track, TrackListContext, TrackSource,
 };
 pub use playlist::*;
 
@@ -22,7 +23,7 @@ pub fn open_library_entry(state: &mut AppState, index: usize) -> Option<AppEvent
     state.ui.selected_playlist_index = index;
     let context = match node {
         LibraryNode::Playlist { playlist, .. } => {
-            if playlist.id == "local-library" {
+            if playlist.id == BuiltInList::LocalMusic.id() {
                 state.show_local_library();
                 None
             } else if playlist.id.starts_with("local-playlist:") {
@@ -72,10 +73,10 @@ pub fn play_library_entry(state: &mut AppState, index: usize) -> Option<AppEvent
         return None;
     };
     state.ui.selected_playlist_index = index;
-    if playlist.id == "LIKED_SONGS" {
+    if playlist.id == BuiltInList::LikedSongs.id() {
         return None;
     }
-    if playlist.id == "local-library" {
+    if playlist.id == BuiltInList::LocalMusic.id() {
         return play_local_collection(state.data.local_library.to_tracks());
     }
     if playlist.id.starts_with("local-playlist:") {
@@ -232,7 +233,7 @@ pub fn cycle_queue_tab(state: &mut AppState) {
 pub fn clear_play_history(state: &mut AppState) {
     crate::history::clear(state);
     state.ui.selected_queue_index = 0;
-    state.set_status(state.t("messages.history_cleared"), 3);
+    state.set_status(state.t(keys::messages::HISTORY_CLEARED), 3);
 }
 
 /// Optimistically records the context a play `target` starts, so a queue jump issued before the
@@ -377,7 +378,7 @@ fn persist_playlist_playback_pref(state: &mut AppState) {
     let Some(context) = state.playback.playing_context.clone() else {
         return;
     };
-    if context.is_album || context.context_id == "LIKED_SONGS" {
+    if context.is_album || context.context_id == BuiltInList::LikedSongs.id() {
         return;
     }
     state.ui.library_config.playlist_playback.insert(
@@ -394,7 +395,7 @@ fn persist_playlist_playback_pref(state: &mut AppState) {
 /// the device once play succeeds); a playlist with no entry snapshots the current shuffle/repeat
 /// as its preference, mimicking Spotify's implicit per-playlist stickiness.
 fn restore_or_snapshot_playlist_pref(state: &mut AppState, context_id: &str) {
-    if context_id == "LIKED_SONGS" {
+    if context_id == BuiltInList::LikedSongs.id() {
         return;
     }
     if let Some(pref) = state.ui.library_config.playlist_playback.get(context_id) {
@@ -458,9 +459,9 @@ pub fn clear_queue(state: &mut AppState) -> Option<AppEvent> {
     }
     let cleared = state.playback.device_name == crate::worker::audio::DEVICE_NAME;
     let key = if cleared {
-        "messages.queue_cleared"
+        keys::messages::QUEUE_CLEARED
     } else {
-        "messages.clear_queue_needs_device"
+        keys::messages::CLEAR_QUEUE_NEEDS_DEVICE
     };
     state.set_status(state.t(key), 3);
     if !cleared {
@@ -501,7 +502,7 @@ pub fn global_search(state: &mut AppState, query: &str) -> Option<AppEvent> {
     state.ui.search_context_query = query.clone();
     crate::search::remember_search(&mut state.ui.library_config.recent_searches, &query);
     state.save_library_config();
-    state.set_status(format!("Searching for '{query}'..."), 3);
+    state.set_status(state.t(keys::messages::searching(&query)), 3);
     Some(AppEvent::GlobalSearch(query))
 }
 
@@ -933,7 +934,10 @@ pub fn open_top_tracks(state: &mut AppState) -> Option<AppEvent> {
     state.ui.pending_browse_open = None;
     state.show_generated_tracks(
         state.data.top_tracks.clone(),
-        TrackListContext::generated("TOP_TRACKS", "Top Tracks"),
+        TrackListContext::generated(
+            BuiltInList::TopTracks.id(),
+            state.t(BuiltInList::TopTracks.title_key()),
+        ),
     );
     refresh
 }
@@ -948,7 +952,10 @@ pub fn open_recently_played(state: &mut AppState) -> Option<AppEvent> {
     state.ui.pending_browse_open = None;
     state.show_generated_tracks(
         state.data.recently_played.clone(),
-        TrackListContext::generated("RECENTLY_PLAYED", "Recently Played"),
+        TrackListContext::generated(
+            BuiltInList::RecentlyPlayed.id(),
+            state.t(BuiltInList::RecentlyPlayed.title_key()),
+        ),
     );
     refresh
 }
@@ -973,7 +980,7 @@ pub fn set_top_items_range(
             .data
             .active_tracklist_context
             .as_ref()
-            .is_some_and(|context| context.id == "TOP_TRACKS");
+            .is_some_and(|context| context.id == BuiltInList::TopTracks.id());
     if top_tracks_open {
         return Some(AppEvent::FetchTopTracks { range });
     }
@@ -990,7 +997,7 @@ pub fn set_top_items_range(
 /// `g c`: jump the selection (or the whole view) to whatever is currently playing.
 pub fn jump_to_current_context(state: &mut AppState) -> Option<AppEvent> {
     let Some(track_id) = state.playback.playing_track_id.clone() else {
-        state.ui.status_message = Some("Nothing is currently playing".to_string());
+        state.ui.status_message = Some(state.t(keys::messages::NOTHING_PLAYING));
         return None;
     };
     if state.ui.active_view == ActiveView::TrackList
@@ -1016,13 +1023,13 @@ pub fn jump_to_current_context(state: &mut AppState) -> Option<AppEvent> {
     if let Some(album_id) = state.playback.playing_track_album_id.clone() {
         let context = TrackListContext::album(
             album_id,
-            "Current album".to_string(),
+            state.t(keys::ui::CURRENT_ALBUM),
             state.playback.playing_track_artist.clone(),
             None,
         );
         return load_context(state, context);
     }
-    state.ui.status_message = Some("The current playback context is unavailable".to_string());
+    state.ui.status_message = Some(state.t(keys::messages::PLAYING_CONTEXT_UNAVAILABLE));
     None
 }
 
@@ -1073,7 +1080,7 @@ pub fn toggle_pin_selected(state: &mut AppState) {
             &state.data.library_view[state.ui.selected_playlist_index]
     {
         let id = &playlist.id;
-        if id == "LIKED_SONGS" || id == "local-library" {
+        if BuiltInList::is_fixed_library_row(id) {
             return;
         }
         if state.ui.library_config.pinned.contains(id) {
@@ -1107,20 +1114,20 @@ pub fn refresh_view(state: &mut AppState) -> Option<AppEvent> {
         && let Some(data) = state.data.artist_page_data.as_mut()
     {
         if state.data.artist_albums_loading {
-            state.set_status("Artist albums refresh already in progress.", 3);
+            state.set_status(state.t(keys::messages::ARTIST_REFRESH_IN_PROGRESS), 3);
             return None;
         }
         data.chips.clear();
         let artist_id = data.artist_id.clone();
         state.data.artist_albums_loading = true;
-        state.ui.status_message = Some("Refreshing artist albums...".to_string());
+        state.ui.status_message = Some(state.t(keys::messages::REFRESHING_ARTIST_ALBUMS));
         return Some(AppEvent::RefreshArtistAlbums {
             artist_id,
             filter: state.ui.artist_discography_filter,
         });
     }
     if state.ui.active_view == ActiveView::Library {
-        state.ui.status_message = Some("Refreshing library...".to_string());
+        state.ui.status_message = Some(state.t(keys::messages::REFRESHING_LIBRARY));
         return Some(AppEvent::RefreshLibraryLists);
     }
     None
@@ -1196,8 +1203,8 @@ pub fn open_home_item(state: &mut AppState, item: crate::home::HomeItem) -> Opti
     let context = match item.kind {
         HomeItemKind::Playlist => TrackListContext::playlist(
             item.id.clone(),
-            if item.id == "LIKED_SONGS" {
-                state.t("desktop.home_liked_songs")
+            if let Some(list) = BuiltInList::from_id(&item.id) {
+                state.t(list.title_key())
             } else {
                 item.title
             },
@@ -1226,7 +1233,7 @@ pub fn play_home_item(state: &mut AppState, item: crate::home::HomeItem) -> Opti
     match item.kind {
         HomeItemKind::Playlist | HomeItemKind::Album => {
             let is_album = item.kind == HomeItemKind::Album;
-            if !is_album && item.id != "LIKED_SONGS" {
+            if !is_album && item.id != BuiltInList::LikedSongs.id() {
                 restore_or_snapshot_playlist_pref(state, &item.id);
             }
             state.playback.playing_context = Some(PlayingContext {
@@ -1256,12 +1263,6 @@ pub fn play_home_item(state: &mut AppState, item: crate::home::HomeItem) -> Opti
 
 // Library drag-and-drop: moving playlists between folders, the pinned section and the loose
 // list, plus reordering within each. Positions are visible `library_view` row indices.
-
-/// True for the fixed rows drag-and-drop must leave alone: Liked Songs and the local-library
-/// entry. Local playlists are ordinary draggable rows.
-fn is_fixed_library_row(id: &str) -> bool {
-    id == "LIKED_SONGS" || id == "local-library"
-}
 
 /// Drops the row keyed `src_key` (a playlist id, or a folder key) onto visible row
 /// `dest_index`. Folders, and the rows inside a Spotify folder, reorder among the rows beside
@@ -1342,7 +1343,7 @@ fn reorder_library_siblings(state: &mut AppState, src_key: &str, dest_index: usi
 /// only be pinned, never moved into one of echo's folders or the loose list. (Reordering it
 /// inside its folder is `move_library_row`'s job.)
 pub fn move_library_playlist(state: &mut AppState, src_id: &str, dest_index: usize) -> bool {
-    if is_fixed_library_row(src_id) {
+    if BuiltInList::is_fixed_library_row(src_id) {
         return false;
     }
     let Some(dest_node) = state.data.library_view.get(dest_index).cloned() else {
@@ -1361,7 +1362,7 @@ pub fn move_library_playlist(state: &mut AppState, src_id: &str, dest_index: usi
         LibraryNode::Folder(_) if src_in_spotify_folder => return false,
         LibraryNode::Folder(folder) => Target::FolderEnd(folder.name.clone()),
         LibraryNode::Playlist { playlist, indent } => {
-            if playlist.id == src_id || is_fixed_library_row(&playlist.id) {
+            if playlist.id == src_id || BuiltInList::is_fixed_library_row(&playlist.id) {
                 return false;
             }
             let pinned_row = *indent == 0 && state.ui.library_config.pinned.contains(&playlist.id);
@@ -1448,7 +1449,9 @@ pub fn move_library_playlist(state: &mut AppState, src_id: &str, dest_index: usi
                     LibraryNode::Playlist {
                         playlist,
                         indent: 0,
-                    } if !is_fixed_library_row(&playlist.id) && !pinned.contains(&playlist.id) => {
+                    } if !BuiltInList::is_fixed_library_row(&playlist.id)
+                        && !pinned.contains(&playlist.id) =>
+                    {
                         Some(playlist.id.clone())
                     }
                     _ => None,
@@ -1633,8 +1636,7 @@ fn visual_deletable_playlists(state: &AppState) -> Vec<String> {
         .filter_map(|node| match node {
             LibraryNode::Playlist { playlist, .. } => {
                 let deletable = playlist.id.starts_with("local-playlist:")
-                    || (playlist.id != "LIKED_SONGS"
-                        && playlist.id != "local-library"
+                    || (!BuiltInList::is_fixed_library_row(&playlist.id)
                         && Some(&playlist.owner_id) == state.data.user_id.as_ref());
                 deletable.then(|| playlist.id.clone())
             }
@@ -1653,7 +1655,7 @@ pub fn queue_visual_selection(state: &mut AppState) -> Option<AppEvent> {
     if ids.is_empty() {
         return None;
     }
-    state.set_status(format!("Added {} tracks to queue", ids.len()), 3);
+    state.set_status(state.t(keys::messages::added_to_queue(ids.len())), 3);
     Some(AppEvent::AddToQueue(ids))
 }
 
@@ -1688,7 +1690,7 @@ pub fn toggle_like_track(state: &mut AppState, track_id: String) -> Option<AppEv
     crate::config::AppConfig::update_cache_now(|cache| {
         cache.liked_tracks = state.data.liked_tracks.clone()
     });
-    state.set_status(state.t("messages.added_to_liked"), 3);
+    state.set_status(state.t(keys::messages::ADDED_TO_LIKED), 3);
     Some(AppEvent::ToggleTrackLike(track_id, true))
 }
 
@@ -1713,7 +1715,7 @@ pub fn move_track_in_playlist(state: &mut AppState, from: usize, to: usize) -> O
         return None;
     }
     if state.ui.track_sort != crate::app::TrackSort::Original || !state.ui.track_sort_ascending {
-        state.set_status(state.t("messages.reorder_requires_original"), 3);
+        state.set_status(state.t(keys::messages::REORDER_REQUIRES_ORIGINAL), 3);
         return None;
     }
     let len = state.data.tracks.len();
@@ -1832,7 +1834,7 @@ pub fn mark_selected_for_delete(state: &mut AppState) {
                     // Liked Songs and the local library are synthetic rows, not deletable; a
                     // Spotify playlist someone else owns can only be unfollowed, which the
                     // delete prompt does not model.
-                    if playlist.id == "LIKED_SONGS" || playlist.id == "local-library" {
+                    if BuiltInList::is_fixed_library_row(&playlist.id) {
                         return;
                     }
                     let deletable = playlist.id.starts_with("local-playlist:")
@@ -2121,7 +2123,7 @@ mod tests {
         ));
         assert_eq!(
             state.data.active_tracklist_context.as_ref().unwrap().title,
-            "Liked Songs"
+            BuiltInList::LikedSongs.default_title()
         );
     }
 
@@ -2220,7 +2222,9 @@ mod tests {
             .library_view
             .iter()
             .filter_map(|node| match node {
-                LibraryNode::Playlist { playlist, .. } if !is_fixed_library_row(&playlist.id) => {
+                LibraryNode::Playlist { playlist, .. }
+                    if !BuiltInList::is_fixed_library_row(&playlist.id) =>
+                {
                     Some(playlist.id.clone())
                 }
                 _ => None,
@@ -2748,7 +2752,7 @@ mod tests {
             .iter()
             .filter_map(|node| match node {
                 LibraryNode::Playlist { playlist, indent }
-                    if !is_fixed_library_row(&playlist.id) =>
+                    if !BuiltInList::is_fixed_library_row(&playlist.id) =>
                 {
                     Some(format!("{indent}:{}", playlist.id))
                 }

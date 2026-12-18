@@ -13,9 +13,9 @@ pub fn prompt_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEl
     } = colors;
 
     let ui = &app.state.ui;
-    let delete_label = tr(&app.state, "desktop.prompt.delete");
-    let remove_label = tr(&app.state, "desktop.prompt.remove");
-    let (message, confirm_label): (String, SharedString) =
+    let delete_label = tr(&app.state, keys::desktop::prompt::DELETE);
+    let remove_label = tr(&app.state, keys::desktop::prompt::REMOVE);
+    let (message, confirm_label): (SharedString, SharedString) =
         if let Some(prompt) = &ui.duplicate_prompt {
             let message = if prompt.duplicates.len() == 1 {
                 let song = prompt
@@ -24,18 +24,17 @@ pub fn prompt_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEl
                     .find(|t| prompt.duplicates.contains(&t.id))
                     .map(|t| t.name.as_str())
                     .unwrap_or_default();
-                tr(&app.state, "desktop.duplicate_one").replace("{song}", song)
+                keys::desktop::duplicate_one(song, &prompt.playlist_name)
             } else {
-                tr(&app.state, "desktop.duplicate_many")
-                    .replace("{n}", &prompt.duplicates.len().to_string())
+                keys::desktop::duplicate_many(prompt.duplicates.len(), &prompt.playlist_name)
             };
             (
-                message.replace("{playlist}", &prompt.playlist_name),
-                tr(&app.state, "desktop.add_anyway"),
+                tr(&app.state, message),
+                tr(&app.state, keys::desktop::ADD_ANYWAY),
             )
         } else if let Some(name) = &ui.folder_delete_prompt {
             (
-                tr(&app.state, "desktop.prompt.delete_folder").replace("{}", name),
+                tr(&app.state, keys::desktop::prompt::delete_folder(name)),
                 delete_label,
             )
         } else if let Some(ids) = &ui.playlist_delete_prompt {
@@ -53,9 +52,9 @@ pub fn prompt_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEl
                             _ => None,
                         })
                 })
-                .unwrap_or_else(|| tr(&app.state, "desktop.prompt.this_playlist").to_string());
+                .unwrap_or_else(|| app.state.t(keys::desktop::prompt::THIS_PLAYLIST));
             (
-                tr(&app.state, "desktop.prompt.delete_playlist").replace("{}", &name),
+                tr(&app.state, keys::desktop::prompt::delete_playlist(&name)),
                 delete_label,
             )
         } else if let Some(ids) = &ui.album_mass_delete_prompt {
@@ -69,19 +68,19 @@ pub fn prompt_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEl
                         .find(|album| &album.id == id)
                         .map(|album| album.name.clone())
                 })
-                .unwrap_or_else(|| tr(&app.state, "desktop.prompt.this_album").to_string());
+                .unwrap_or_else(|| app.state.t(keys::desktop::prompt::THIS_ALBUM));
             (
-                tr(&app.state, "desktop.prompt.remove_album").replace("{}", &name),
+                tr(&app.state, keys::desktop::prompt::remove_album(&name)),
                 remove_label,
             )
         } else if ui.track_delete_prompt.is_some() {
             (
-                tr(&app.state, "desktop.prompt.remove_tracks").to_string(),
+                tr(&app.state, keys::desktop::prompt::REMOVE_TRACKS),
                 remove_label,
             )
         } else {
             (
-                tr(&app.state, "desktop.prompt.remove_liked").to_string(),
+                tr(&app.state, keys::desktop::prompt::REMOVE_LIKED),
                 remove_label,
             )
         };
@@ -113,12 +112,7 @@ pub fn prompt_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEl
             .p_4()
             .gap_3()
             .on_click(cx.listener(|_this, _event, _window, cx| cx.stop_propagation()))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(fg)
-                    .child(SharedString::from(message)),
-            )
+            .child(div().text_sm().text_color(fg).child(message))
             .child(
                 div()
                     .flex()
@@ -128,7 +122,7 @@ pub fn prompt_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEl
                     .child(
                         button(
                             "prompt-cancel",
-                            tr(&app.state, "desktop.prompt.cancel"),
+                            tr(&app.state, keys::desktop::prompt::CANCEL),
                             muted,
                             palette.menu_border,
                             palette.menu_hover,
@@ -148,7 +142,7 @@ pub fn prompt_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEl
                             el.child(
                                 button(
                                     "duplicate-skip",
-                                    tr(&app.state, "desktop.skip_duplicates"),
+                                    tr(&app.state, keys::desktop::SKIP_DUPLICATES),
                                     fg,
                                     palette.menu_border,
                                     palette.menu_hover,

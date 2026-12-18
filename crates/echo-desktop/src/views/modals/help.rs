@@ -1,82 +1,82 @@
 use super::*;
 
-/// Keyboard shortcuts, grouped, for the help overlay, as `(section i18n key, [(keys,
-/// description i18n key)])` — resolved through [`tr`] at render so `:lang` applies.
+/// Keyboard shortcuts, grouped, for the help overlay, as `(section key, [(keys, description
+/// key)])` — resolved through [`tr`] at render so `:lang` applies.
 ///
 /// Kept next to the `KeyBinding::new` block in `main()` conceptually — when you add a binding
 /// there, add it here too. Commands are not listed: those come from
 /// `echo_core::commands::COMMANDS` so they cannot go stale.
-pub const KEY_HELP: &[(&str, &[(&str, &str)])] = &[
+pub const KEY_HELP: &[(Key, &[(&str, Key)])] = &[
     (
-        "desktop.help.nav",
+        keys::desktop::help::NAV,
         &[
-            ("j / k / ↓ / ↑", "desktop.help.move"),
+            ("j / k / ↓ / ↑", keys::desktop::help::MOVE),
             (
                 if cfg!(target_os = "macos") {
                     "ctrl-shift-h"
                 } else {
                     "ctrl-h"
                 },
-                "desktop.home",
+                keys::desktop::HOME,
             ),
-            ("gg / G / home / end", "desktop.help.first_last"),
-            ("ctrl-b / ctrl-f / pgup / pgdn", "desktop.help.page"),
-            ("ctrl-u / ctrl-d", "desktop.help.half_page"),
-            ("enter / z", "desktop.help.open"),
-            ("h / esc", "desktop.help.back"),
-            ("alt-← / alt-→", "desktop.help.history"),
-            ("← / →", "desktop.help.pane_focus"),
-            ("backspace", "desktop.help.to_sidebar"),
-            ("ctrl-\\", "desktop.help.toggle_sidebar"),
-            ("tab", "desktop.help.tabs"),
-            ("gc", "desktop.help.jump_playing"),
-            ("1-9", "desktop.help.count"),
-            ("y", "desktop.help.confirm"),
+            ("gg / G / home / end", keys::desktop::help::FIRST_LAST),
+            ("ctrl-b / ctrl-f / pgup / pgdn", keys::desktop::help::PAGE),
+            ("ctrl-u / ctrl-d", keys::desktop::help::HALF_PAGE),
+            ("enter / z", keys::desktop::help::OPEN),
+            ("h / esc", keys::desktop::help::BACK),
+            ("alt-← / alt-→", keys::desktop::help::HISTORY),
+            ("← / →", keys::desktop::help::PANE_FOCUS),
+            ("backspace", keys::desktop::help::TO_SIDEBAR),
+            ("ctrl-\\", keys::desktop::help::TOGGLE_SIDEBAR),
+            ("tab", keys::desktop::help::TABS),
+            ("gc", keys::desktop::help::JUMP_PLAYING),
+            ("1-9", keys::desktop::help::COUNT),
+            ("y", keys::desktop::help::CONFIRM),
         ],
     ),
     (
-        "desktop.help.playback",
+        keys::desktop::help::PLAYBACK,
         &[
-            ("space", "desktop.help.play_pause"),
-            ("[ / ] / ctrl-← / ctrl-→", "desktop.help.prev_next"),
-            (", / . / shift-← / shift-→", "desktop.help.seek"),
-            ("0", "desktop.help.seek_start"),
-            ("- / =", "desktop.help.volume"),
-            ("shift-M", "desktop.help.mute"),
-            ("s / r", "desktop.help.shuffle_repeat"),
-            ("shift-D", "desktop.help.devices"),
-            ("shift-L", "desktop.help.lyrics"),
-            ("ctrl-shift-L", "desktop.help.lyrics_bar"),
-            ("shift-F", "desktop.help.immersive"),
+            ("space", keys::desktop::help::PLAY_PAUSE),
+            ("[ / ] / ctrl-← / ctrl-→", keys::desktop::help::PREV_NEXT),
+            (", / . / shift-← / shift-→", keys::desktop::help::SEEK),
+            ("0", keys::desktop::help::SEEK_START),
+            ("- / =", keys::desktop::help::VOLUME),
+            ("shift-M", keys::desktop::help::MUTE),
+            ("s / r", keys::desktop::help::SHUFFLE_REPEAT),
+            ("shift-D", keys::desktop::help::DEVICES),
+            ("shift-L", keys::desktop::help::LYRICS),
+            ("ctrl-shift-L", keys::desktop::help::LYRICS_BAR),
+            ("shift-F", keys::desktop::help::IMMERSIVE),
         ],
     ),
     (
-        "desktop.help.library",
+        keys::desktop::help::LIBRARY,
         &[
-            ("l", "desktop.help.like"),
-            ("a", "desktop.help.add_playlist"),
-            ("shift-A", "desktop.help.track_actions"),
-            ("q / shift-Q", "desktop.help.queue"),
-            ("shift-J / shift-K", "desktop.help.move_track"),
-            ("dd", "desktop.help.delete"),
-            ("v", "desktop.help.select_range"),
-            ("m", "desktop.help.pin"),
-            ("c / e", "desktop.help.new_rename"),
-            ("shift-R", "desktop.help.refresh"),
+            ("l", keys::desktop::help::LIKE),
+            ("a", keys::desktop::help::ADD_PLAYLIST),
+            ("shift-A", keys::desktop::help::TRACK_ACTIONS),
+            ("q / shift-Q", keys::desktop::help::QUEUE),
+            ("shift-J / shift-K", keys::desktop::help::MOVE_TRACK),
+            ("dd", keys::desktop::help::DELETE),
+            ("v", keys::desktop::help::SELECT_RANGE),
+            ("m", keys::desktop::help::PIN),
+            ("c / e", keys::desktop::help::NEW_RENAME),
+            ("shift-R", keys::desktop::help::REFRESH),
         ],
     ),
     (
-        "desktop.help.finding",
+        keys::desktop::help::FINDING,
         &[
-            ("ctrl-k", "desktop.help.search"),
-            ("/", "desktop.help.filter"),
-            ("n / shift-N", "desktop.help.next_match"),
-            (":", "desktop.help.command_bar"),
-            ("f", "desktop.help.search_command"),
-            ("t", "desktop.help.themes"),
-            ("ctrl-,", "desktop.help.settings"),
-            ("?", "desktop.help.this_help"),
-            ("ctrl-q", "desktop.help.quit"),
+            ("ctrl-k", keys::desktop::help::SEARCH),
+            ("/", keys::desktop::help::FILTER),
+            ("n / shift-N", keys::desktop::help::NEXT_MATCH),
+            (":", keys::desktop::help::COMMAND_BAR),
+            ("f", keys::desktop::help::SEARCH_COMMAND),
+            ("t", keys::desktop::help::THEMES),
+            ("ctrl-,", keys::desktop::help::SETTINGS),
+            ("?", keys::desktop::help::THIS_HELP),
+            ("ctrl-q", keys::desktop::help::QUIT),
         ],
     ),
 ];
@@ -104,7 +104,7 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
     };
 
     let state = &app.state;
-    let section = move |title_key: &'static str, rows: &'static [(&'static str, &'static str)]| {
+    let section = move |title_key: Key, rows: &'static [(&'static str, Key)]| {
         div()
             .flex()
             .flex_col()
@@ -118,7 +118,7 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
             )
             .children(
                 rows.iter()
-                    .map(|(keys, what_key)| entry(keys, tr(state, what_key))),
+                    .map(|(keys, what_key)| entry(keys, tr(state, *what_key))),
             )
     };
 
@@ -141,13 +141,13 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
                             div()
                                 .text_sm()
                                 .text_color(c.fg)
-                                .child(tr(&app.state, "desktop.help.title")),
+                                .child(tr(&app.state, keys::desktop::help::TITLE)),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(c.muted)
-                                .child(tr(&app.state, "desktop.help.esc_close")),
+                                .child(tr(&app.state, keys::desktop::help::ESC_CLOSE)),
                         ),
                 )
                 .child(
@@ -161,7 +161,7 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
                         .track_scroll(&app.help_scroll)
                         .child(
                             div().flex().flex_col().w(px(320.0)).flex_none().children(
-                                KEY_HELP.iter().map(|(title, rows)| section(title, rows)),
+                                KEY_HELP.iter().map(|(title, rows)| section(*title, rows)),
                             ),
                         )
                         .child(
@@ -174,7 +174,7 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
                                         .pb_1()
                                         .text_xs()
                                         .text_color(c.fg)
-                                        .child(tr(&app.state, "desktop.help.commands")),
+                                        .child(tr(&app.state, keys::desktop::help::COMMANDS)),
                                 )
                                 .children(echo_core::commands::COMMANDS.iter().map(
                                     |(usage, description)| {
@@ -192,7 +192,7 @@ pub fn help_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElem
                                                 div()
                                                     .text_xs()
                                                     .text_color(c.muted)
-                                                    .child(*description),
+                                                    .child(tr(&app.state, *description)),
                                             )
                                     },
                                 )),

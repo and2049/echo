@@ -157,7 +157,7 @@ impl EchoApp {
         let ControlColors { fg, muted, .. } = colors;
         let playback = &self.state.playback;
         let title: SharedString = if playback.playing_track_title.is_empty() {
-            views::tr(&self.state, "desktop.nothing_playing")
+            views::tr(&self.state, keys::desktop::NOTHING_PLAYING)
         } else {
             playback.playing_track_title.clone().into()
         };
@@ -244,10 +244,7 @@ impl EchoApp {
             .then(|| {
                 if let Some(lyrics) = self.state.playback.current_lyrics.as_ref() {
                     if lyrics.kind == echo_core::models::LyricKind::Instrumental {
-                        return (
-                            views::tr(&self.state, "desktop.instrumental").to_string(),
-                            String::new(),
-                        );
+                        return (self.state.t(keys::desktop::INSTRUMENTAL), String::new());
                     }
                     let progress = self.state.playback.display_progress_ms();
                     // Untimed lyrics have no current line to condense to.
@@ -263,10 +260,7 @@ impl EchoApp {
                             .unwrap_or_default(),
                     )
                 } else if !self.state.playback.playing_track_title.is_empty() {
-                    (
-                        views::tr(&self.state, "desktop.no_lyrics_found").to_string(),
-                        String::new(),
-                    )
+                    (self.state.t(keys::desktop::NO_LYRICS_FOUND), String::new())
                 } else {
                     (String::new(), String::new())
                 }
@@ -342,9 +336,10 @@ impl EchoApp {
             && playback.device_name != "Local"
             && !playback.device_name.is_empty())
         .then(|| {
-            views::tr(&self.state, "desktop.playing_on")
-                .replace("{}", &playback.device_name)
-                .into()
+            views::tr(
+                &self.state,
+                keys::desktop::playing_on(&playback.device_name),
+            )
         });
         playing_on.map(|label| {
             div()

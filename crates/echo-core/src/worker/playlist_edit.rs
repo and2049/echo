@@ -1,5 +1,6 @@
 use super::api::SpotifyWorker;
 use crate::events::{AppEvent, WorkerEvent};
+use crate::i18n::{Message, keys};
 use anyhow::Result;
 use rspotify::{
     model::{PlayableId, PlaylistId, TrackId},
@@ -12,7 +13,7 @@ pub fn spawn(sp: SpotifyWorker, tx: mpsc::Sender<WorkerEvent>, event: AppEvent) 
         if let Err(error) = update(&sp, &tx, event).await {
             let _ = tx
                 .send(WorkerEvent::ApiRequestFailed {
-                    label: "Playlist".into(),
+                    label: keys::desktop::context::PLAYLIST.into(),
                     message: super::errors::api_request_error_message(&error),
                 })
                 .await;
@@ -22,12 +23,7 @@ pub fn spawn(sp: SpotifyWorker, tx: mpsc::Sender<WorkerEvent>, event: AppEvent) 
 
 #[allow(deprecated)]
 async fn update(sp: &SpotifyWorker, tx: &mpsc::Sender<WorkerEvent>, event: AppEvent) -> Result<()> {
-    let name = match &event {
-        AppEvent::CreatePlaylistWithTracks { name, .. }
-        | AppEvent::UpdatePlaylistDetails { name, .. } => name.clone(),
-        _ => String::new(),
-    };
-    let message = match event {
+    let message: Message = match event {
         AppEvent::UpdatePlaylistDetails {
             id,
             name,
@@ -51,19 +47,19 @@ async fn update(sp: &SpotifyWorker, tx: &mpsc::Sender<WorkerEvent>, event: AppEv
                     public,
                 })
                 .await;
-            "messages.playlist_updated"
+            keys::messages::PLAYLIST_UPDATED.into()
         }
         AppEvent::FollowPlaylist(id) => {
             sp.client
                 .playlist_follow(PlaylistId::from_id(&id)?, Some(false))
                 .await?;
-            "messages.followed_playlist"
+            keys::messages::FOLLOWED_PLAYLIST.into()
         }
         AppEvent::UnfollowPlaylist(id) => {
             sp.client
                 .playlist_unfollow(PlaylistId::from_id(&id)?)
                 .await?;
-            "messages.unfollowed_playlist"
+            keys::messages::UNFOLLOWED_PLAYLIST.into()
         }
         AppEvent::CreatePlaylistWithTracks { name, tracks } => {
             anyhow::ensure!(
@@ -88,13 +84,13 @@ async fn update(sp: &SpotifyWorker, tx: &mpsc::Sender<WorkerEvent>, event: AppEv
                     .playlist_add_items(playlist.id.clone(), batch.iter().cloned(), None)
                     .await?;
             }
-            "messages.created_playlist"
+            keys::messages::created_playlist(name)
         }
         _ => return Ok(()),
     };
     super::publish_playlists(sp, tx).await?;
     let _ = tx
-        .send(WorkerEvent::PlaylistOperationCompleted { key: message, name })
+        .send(WorkerEvent::PlaylistOperationCompleted(message))
         .await;
     Ok(())
 }

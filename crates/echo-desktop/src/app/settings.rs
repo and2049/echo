@@ -36,7 +36,7 @@ impl EchoApp {
         apply(&mut self.state.ui.library_config);
         self.state.save_library_config();
         self.state
-            .set_status(self.state.t("desktop.saved_next_launch"), 3);
+            .set_status(self.state.t(keys::desktop::SAVED_NEXT_LAUNCH), 3);
         cx.notify();
     }
 

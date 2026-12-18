@@ -1,16 +1,5 @@
 use super::*;
 
-fn home_item_title(
-    state: &echo_core::app::AppState,
-    item: &echo_core::home::HomeItem,
-) -> SharedString {
-    if item.id == "LIKED_SONGS" {
-        tr(state, "desktop.home_liked_songs")
-    } else {
-        item.title.clone().into()
-    }
-}
-
 fn home_play_button(
     item: echo_core::home::HomeItem,
     search_row: Option<echo_core::search::SearchRow>,
@@ -53,9 +42,9 @@ pub(super) fn home_card(
 ) -> AnyElement {
     use echo_core::home::HomeItemKind;
     let c = app.colors();
-    let title = home_item_title(&app.state, &item);
+    let title = list_title(&app.state, &item.id, &item.title);
     let subtitle = if item.kind == HomeItemKind::Artist {
-        tr(&app.state, "desktop.home_artist")
+        tr(&app.state, keys::desktop::HOME_ARTIST)
     } else if let Some(year) = &item.release_year {
         year.clone().into()
     } else {
@@ -67,7 +56,7 @@ pub(super) fn home_card(
         app.state.ui.active_view == ActiveView::Home && app.state.ui.selected_home_index == index
     };
     let edge = if quick { 56.0 } else { 160.0 };
-    let cover = if item.id == "LIKED_SONGS" {
+    let cover = if item.id == BuiltInList::LikedSongs.id() {
         let heart = ("icons/heart.svg", edge * 0.45, c.accent);
         cover_placeholder(edge, 8.0, c.palette.wash, Some(heart)).into_any_element()
     } else {
@@ -210,7 +199,7 @@ pub(super) fn home_view(
                         div()
                             .text_sm()
                             .text_color(c.muted)
-                            .child(tr(&app.state, "desktop.home_empty")),
+                            .child(tr(&app.state, keys::desktop::HOME_EMPTY)),
                     )
                 }),
         );
@@ -232,7 +221,7 @@ pub(super) fn home_view(
                             div()
                                 .text_sm()
                                 .text_color(c.muted)
-                                .child(tr(&app.state, "desktop.home_loading")),
+                                .child(tr(&app.state, keys::desktop::HOME_LOADING)),
                         ),
                 );
                 section += 1;

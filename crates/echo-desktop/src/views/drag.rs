@@ -104,9 +104,7 @@ impl RowDrags {
                 .get_or_init(|| {
                     let tracks: std::sync::Arc<[_]> =
                         echo_core::intent::selected_tracks(state).into();
-                    let name = tr(state, "desktop.drag_songs")
-                        .replace("{}", &tracks.len().to_string())
-                        .into();
+                    let name = tr(state, keys::desktop::drag_songs(tracks.len()));
                     (tracks, name)
                 })
                 .clone();

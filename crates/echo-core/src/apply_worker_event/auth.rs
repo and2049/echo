@@ -1,5 +1,6 @@
 use crate::app::{self, AppState};
-use crate::events::AppEvent;
+use crate::events::{AppEvent, AuthenticationFailure};
+use crate::i18n::keys;
 use tokio::sync::mpsc;
 
 pub fn handle(state: &mut AppState) {
@@ -24,14 +25,14 @@ pub fn handle_reauthorization_required(
     }
 }
 
-pub fn handle_failure(state: &mut AppState, message: String) {
+pub fn handle_failure(state: &mut AppState, failure: AuthenticationFailure) {
     state.ui.mode = app::AppMode::Normal;
-    state.set_status(
-        format!(
-            "Spotify authentication failed: {message}. Local playback is still available; run :spotifylogin to retry."
-        ),
-        10,
-    );
+    let message = match failure {
+        AuthenticationFailure::MissingCredentials => state.t(keys::errors::MISSING_CREDENTIALS),
+        AuthenticationFailure::Interrupted => state.t(keys::errors::AUTH_INTERRUPTED),
+        AuthenticationFailure::Detail(detail) => detail,
+    };
+    state.set_status(state.t(keys::messages::spotify_auth_failed(message)), 10);
 }
 
 pub fn handle_user_identity(state: &mut AppState, user_id: String) {
@@ -47,7 +48,10 @@ mod tests {
         let mut state = AppState::new();
         state.ui.mode = app::AppMode::Authenticating;
 
-        handle_failure(&mut state, "cancelled".to_string());
+        handle_failure(
+            &mut state,
+            AuthenticationFailure::Detail("cancelled".into()),
+        );
 
         assert!(state.ui.mode == app::AppMode::Normal);
         assert!(

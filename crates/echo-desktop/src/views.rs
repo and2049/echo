@@ -11,7 +11,8 @@
 
 use echo_core::app::{ActiveView, AppMode, LibraryTab, QueueRow, QueueTab, SearchTab};
 use echo_core::config::RightPanel;
-use echo_core::models::{ActionMenuAction, ActionMenuContext, LibraryNode};
+use echo_core::i18n::{Key, Message, keys};
+use echo_core::models::{ActionMenuAction, ActionMenuContext, BuiltInList, LibraryNode};
 use echo_core::thumbnails::{ThumbState, tier_for_edge};
 mod artist;
 mod chrome;
@@ -96,11 +97,15 @@ fn row_marked(
     row_selected(ix, selected, visual) || picked.contains(&ix)
 }
 
-/// Resolves a translation in the configured language. Every user-facing desktop string goes
-/// through this so `:lang` applies on the next frame. Missing keys fall back to English inside
-/// [`echo_core::i18n::t`].
-pub(crate) fn tr(state: &echo_core::app::AppState, key: &str) -> SharedString {
-    SharedString::from(echo_core::i18n::t(key, &state.ui.library_config.language))
+pub(crate) fn tr(state: &echo_core::app::AppState, key: impl Into<Message>) -> SharedString {
+    SharedString::from(state.t(key))
+}
+
+fn list_title(state: &echo_core::app::AppState, id: &str, title: &str) -> SharedString {
+    match BuiltInList::from_id(id) {
+        Some(list) => tr(state, list.title_key()),
+        None => SharedString::from(title.to_string()),
+    }
 }
 
 /// The visual range for one pane. The range is bare row indices measured against the active
@@ -356,7 +361,7 @@ fn search_bar(
     let c = app.colors();
     let focused = app.search_focus.is_focused(window);
     let pending = app.pending_search_text.take();
-    let placeholder = tr(&app.state, "desktop.search_placeholder");
+    let placeholder = tr(&app.state, keys::desktop::SEARCH_PLACEHOLDER);
     let colors = text_field_colors(&c);
     let query = app.search_field.update(cx, |field, _| {
         if let Some(text) = pending {
@@ -485,7 +490,9 @@ pub(crate) fn playing_context_label(state: &echo_core::app::AppState) -> Option<
         .as_ref()
         .filter(|c| c.id == context.context_id)
         .map(|c| c.title.clone());
-    let name = if context.is_album {
+    let name = if let Some(list) = BuiltInList::from_id(&context.context_id) {
+        state.t(list.title_key())
+    } else if context.is_album {
         from_tracklist
             .or_else(|| {
                 state
@@ -511,7 +518,7 @@ pub(crate) fn playing_context_label(state: &echo_core::app::AppState) -> Option<
                     .find(|album| album.id == context.context_id)
                     .map(|album| album.name.clone())
             })
-            .unwrap_or_else(|| tr(state, "desktop.playing_from_album").to_string())
+            .unwrap_or_else(|| tr(state, keys::desktop::PLAYING_FROM_ALBUM).to_string())
     } else {
         state
             .data
@@ -529,9 +536,9 @@ pub(crate) fn playing_context_label(state: &echo_core::app::AppState) -> Option<
                     .map(|playlist| playlist.name.clone())
             })
             .or(from_tracklist)
-            .unwrap_or_else(|| tr(state, "desktop.playing_from_playlist").to_string())
+            .unwrap_or_else(|| tr(state, keys::desktop::PLAYING_FROM_PLAYLIST).to_string())
     };
-    Some(tr(state, "desktop.playing_from").replace("{}", &name))
+    Some(state.t(keys::desktop::playing_from(name)))
 }
 
 /// A short muted message centred in the space left to it, for empty or loading lists.
@@ -770,15 +777,15 @@ fn range_switcher(app: &EchoApp, cx: &mut Context<EchoApp>) -> Div {
     let active = app.state.ui.library_config.top_items_range;
 
     let mut row = div().flex().flex_row().items_center().gap_1();
-    for (range, key) in [
-        (TopItemsRange::Short, "desktop.range_short"),
-        (TopItemsRange::Medium, "desktop.range_medium"),
-        (TopItemsRange::Long, "desktop.range_long"),
+    for (range, id, key) in [
+        (TopItemsRange::Short, "short", keys::desktop::RANGE_SHORT),
+        (TopItemsRange::Medium, "medium", keys::desktop::RANGE_MEDIUM),
+        (TopItemsRange::Long, "long", keys::desktop::RANGE_LONG),
     ] {
         let is_active = range == active;
         let label = tr(&app.state, key);
         row = row.child(
-            chip(format!("range-{key}"), is_active, label, c).on_click(cx.listener(
+            chip(format!("range-{id}"), is_active, label, c).on_click(cx.listener(
                 move |this: &mut EchoApp, _event, _window, cx| {
                     this.run(cx, |state| {
                         echo_core::intent::set_top_items_range(state, range)
@@ -820,8 +827,8 @@ pub fn right_panel(
     let width = app.effective_right_panel_width(window);
     let c = app.colors();
     let title = match panel {
-        RightPanel::Queue => tr(&app.state, "ui.queue"),
-        RightPanel::Lyrics => tr(&app.state, "desktop.lyrics_panel"),
+        RightPanel::Queue => tr(&app.state, keys::ui::QUEUE),
+        RightPanel::Lyrics => tr(&app.state, keys::desktop::LYRICS_PANEL),
     };
     let subtitle: Option<SharedString> = match panel {
         RightPanel::Queue => None,
@@ -946,61 +953,89 @@ fn resize_handle(app: &EchoApp, edge: ResizeEdge) -> Div {
 /// The main-area status text while authenticating.
 fn library_placeholder(app: &EchoApp) -> AnyElement {
     let muted = app.colors().muted;
-    centered_note(muted, tr(&app.state, "desktop.setup.authenticating"))
+    centered_note(muted, tr(&app.state, keys::desktop::setup::AUTHENTICATING))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use super::*;
+    use echo_core::app::AppState;
+    use echo_core::models::{PlayingContext, Playlist, TrackListContext};
 
-    fn literal_tr_keys(source: &str) -> Vec<String> {
-        let mut keys = Vec::new();
-        for (start, _) in source.match_indices("tr(") {
-            let preceding = source[..start].chars().next_back();
-            if preceding.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-                continue;
-            }
-            let args = &source[start + 3..];
-            let args = &args[..args.find(')').unwrap_or(args.len())];
-            let Some(last) = args.rsplit(',').next().map(str::trim) else {
-                continue;
-            };
-            if let Some(key) = last.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-                keys.push(key.to_string());
-            }
-        }
-        keys
+    fn state_in(language: &str) -> AppState {
+        let mut state = AppState::new();
+        state.ui.library_config.language = language.to_string();
+        state
     }
 
-    fn collect(dir: &Path, keys: &mut Vec<(String, String)>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                collect(&path, keys);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                let source = std::fs::read_to_string(&path).unwrap();
-                keys.extend(
-                    literal_tr_keys(&source)
-                        .into_iter()
-                        .map(|key| (path.display().to_string(), key)),
-                );
-            }
+    fn playlist(id: &str, name: &str) -> Playlist {
+        Playlist {
+            id: id.to_string(),
+            name: name.to_string(),
+            ..Playlist::default()
         }
     }
 
     #[test]
-    fn every_literal_translation_key_resolves_in_english() {
-        echo_core::i18n::init();
-        let mut keys = Vec::new();
-        collect(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut keys,
+    fn built_in_lists_show_their_translated_title_and_others_keep_their_own() {
+        let mut state = state_in("zh-CN");
+        for (id, expected) in [
+            ("LIKED_SONGS", "喜欢的歌曲"),
+            ("TOP_TRACKS", "热门曲目"),
+            ("RECENTLY_PLAYED", "最近播放"),
+            ("local-library", "本地音乐"),
+        ] {
+            assert_eq!(list_title(&state, id, "stored"), expected);
+        }
+        assert_eq!(list_title(&state, "p1", "Top Tracks"), "Top Tracks");
+        state.ui.library_config.language = "en".into();
+        assert_eq!(list_title(&state, "TOP_TRACKS", "stored"), "Top Tracks");
+    }
+
+    #[test]
+    fn the_playing_context_label_translates_built_in_lists_and_keeps_named_ones() {
+        let mut state = state_in("zh-CN");
+        state.data.playlists = vec![
+            playlist("LIKED_SONGS", "Liked Songs"),
+            playlist("p1", "Recently Played"),
+        ];
+        let label_for = |state: &mut AppState, id: &str, is_album: bool| {
+            state.playback.playing_context = Some(PlayingContext {
+                context_id: id.to_string(),
+                is_album,
+            });
+            playing_context_label(state).unwrap()
+        };
+
+        assert_eq!(
+            label_for(&mut state, "LIKED_SONGS", false),
+            "正在播放：喜欢的歌曲"
         );
-        assert!(keys.len() > 50, "scanner found only {} keys", keys.len());
-        let missing: Vec<_> = keys
-            .iter()
-            .filter(|(_, key)| echo_core::i18n::t(key, "en") == *key)
-            .collect();
-        assert!(missing.is_empty(), "unresolved keys: {missing:?}");
+        assert_eq!(
+            label_for(&mut state, "p1", false),
+            "正在播放：Recently Played"
+        );
+
+        state.data.active_tracklist_context =
+            Some(TrackListContext::generated("TOP_TRACKS", "Top Tracks"));
+        assert_eq!(
+            label_for(&mut state, "TOP_TRACKS", false),
+            "正在播放：热门曲目"
+        );
+        assert_eq!(label_for(&mut state, "missing", true), "正在播放：专辑");
+    }
+
+    #[test]
+    fn the_playing_context_label_fills_the_english_template() {
+        let mut state = state_in("en");
+        state.data.playlists = vec![playlist("p1", "Road Trip {}")];
+        state.playback.playing_context = Some(PlayingContext {
+            context_id: "p1".to_string(),
+            is_album: false,
+        });
+        assert_eq!(
+            playing_context_label(&state).as_deref(),
+            Some("Playing from Road Trip {}")
+        );
     }
 }

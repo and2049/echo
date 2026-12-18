@@ -19,16 +19,16 @@ pub fn empty_results(app: &EchoApp) -> AnyElement {
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_lg()
                 .text_color(fg)
-                .child(
-                    tr(&app.state, "desktop.search_no_results")
-                        .replace("{query}", &app.state.ui.search_context_query),
-                ),
+                .child(tr(
+                    &app.state,
+                    keys::desktop::search_no_results(&app.state.ui.search_context_query),
+                )),
         )
         .child(
             div()
                 .text_sm()
                 .text_color(muted)
-                .child(tr(&app.state, "desktop.search_no_results_hint")),
+                .child(tr(&app.state, keys::desktop::SEARCH_NO_RESULTS_HINT)),
         )
         .into_any_element()
 }
@@ -116,7 +116,7 @@ pub fn recent_searches(app: &EchoApp, cx: &mut Context<EchoApp>) -> Option<AnyEl
                         .py_1()
                         .text_xs()
                         .text_color(c.muted)
-                        .child(tr(&app.state, "desktop.recent_searches")),
+                        .child(tr(&app.state, keys::desktop::RECENT_SEARCHES)),
                 )
                 .children(rows)
                 .child(
@@ -133,19 +133,14 @@ pub fn recent_searches(app: &EchoApp, cx: &mut Context<EchoApp>) -> Option<AnyEl
                                 cx.notify();
                             }),
                         )
-                        .child(tr(&app.state, "desktop.clear_recent_searches")),
+                        .child(tr(&app.state, keys::desktop::CLEAR_RECENT_SEARCHES)),
                 ),
         )
         .into_any_element(),
     )
 }
 
-fn section_title(
-    app: &EchoApp,
-    key: &'static str,
-    tab: SearchTab,
-    cx: &mut Context<EchoApp>,
-) -> AnyElement {
+fn section_title(app: &EchoApp, key: Key, tab: SearchTab, cx: &mut Context<EchoApp>) -> AnyElement {
     let Colors { fg, muted, .. } = app.colors();
     div()
         .flex()
@@ -165,14 +160,14 @@ fn section_title(
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
                 }))
-                .child(tr(&app.state, "desktop.search_show_all")),
+                .child(tr(&app.state, keys::desktop::SEARCH_SHOW_ALL)),
         )
         .into_any_element()
 }
 
 fn top_card(app: &mut EchoApp, item: TopResult, cx: &mut Context<EchoApp>) -> AnyElement {
     let c = app.colors();
-    let subtitle = tr(&app.state, item.subtitle_key()).replace("{credit}", &item.credit);
+    let subtitle = tr(&app.state, item.subtitle_message());
     let cover = thumb_element(
         app,
         item.image_url.as_deref(),
@@ -190,7 +185,7 @@ fn top_card(app: &mut EchoApp, item: TopResult, cx: &mut Context<EchoApp>) -> An
         .gap_3()
         .child(shelf_title(
             c.fg,
-            tr(&app.state, "desktop.search_top_result"),
+            tr(&app.state, keys::desktop::SEARCH_TOP_RESULT),
         ))
         .child(
             div()
@@ -359,7 +354,7 @@ pub fn all_results(
             .gap_3()
             .child(section_title(
                 app,
-                "desktop.search_songs",
+                keys::desktop::SEARCH_SONGS,
                 SearchTab::Tracks,
                 cx,
             ));
@@ -384,9 +379,9 @@ pub fn all_results(
         .child(top_band.flex_none().px_4());
     let mut section = 1;
     for (tab, key) in [
-        (SearchTab::Albums, "ui.albums"),
-        (SearchTab::Artists, "ui.artists"),
-        (SearchTab::Playlists, "ui.playlists"),
+        (SearchTab::Albums, keys::ui::ALBUMS),
+        (SearchTab::Artists, keys::ui::ARTISTS),
+        (SearchTab::Playlists, keys::ui::PLAYLISTS),
     ] {
         let cards: Vec<_> = rows
             .iter()
@@ -537,17 +532,25 @@ fn search_header(app: &EchoApp, cx: &mut Context<EchoApp>) -> Div {
                 .text_color(fg)
                 .child(SharedString::from(format!(
                     "{}{query}",
-                    tr(&app.state, "prompts.search")
+                    tr(&app.state, keys::prompts::SEARCH)
                 ))),
         )
         .child(
             div().flex().flex_row().gap_1().flex_wrap().children(
                 [
-                    ("search-all", "desktop.search_all", SearchTab::All),
-                    ("search-tracks", "desktop.search_songs", SearchTab::Tracks),
-                    ("search-albums", "ui.albums", SearchTab::Albums),
-                    ("search-artists", "ui.artists", SearchTab::Artists),
-                    ("search-playlists", "ui.playlists", SearchTab::Playlists),
+                    ("search-all", keys::desktop::SEARCH_ALL, SearchTab::All),
+                    (
+                        "search-tracks",
+                        keys::desktop::SEARCH_SONGS,
+                        SearchTab::Tracks,
+                    ),
+                    ("search-albums", keys::ui::ALBUMS, SearchTab::Albums),
+                    ("search-artists", keys::ui::ARTISTS, SearchTab::Artists),
+                    (
+                        "search-playlists",
+                        keys::ui::PLAYLISTS,
+                        SearchTab::Playlists,
+                    ),
                 ]
                 .map(|(id, key, target)| {
                     tab_button(id, tr(&app.state, key), target, tab == target)

@@ -1,7 +1,8 @@
 use crate::config::{LibraryConfig, Theme};
+use crate::i18n::keys;
 use crate::models::{
-    ArtistPageData, BrowseNode, DiscographyFilter, LocalLibrary, LocalPlaylists, Playlist,
-    SearchResults, Track, TrackListContext, TrackSource,
+    ArtistPageData, BrowseNode, BuiltInList, DiscographyFilter, LocalLibrary, LocalPlaylists,
+    Playlist, SearchResults, Track, TrackListContext, TrackSource,
 };
 use crate::theme::ResolvedTheme;
 use std::collections::HashMap;
@@ -455,22 +456,21 @@ impl AppState {
             Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
     }
 
-    pub fn t(&self, key: &str) -> String {
+    pub fn t(&self, key: impl Into<crate::i18n::Message>) -> String {
         crate::i18n::t(key, &self.ui.library_config.language)
     }
 
     pub fn queue_rows(&self) -> Vec<QueueRow<'_>> {
-        let t = |key: &str| self.t(key);
         let manual = self.data.manual_queue.len().min(self.data.queue.len());
         let mut rows = Vec::with_capacity(self.data.queue.len() + 2);
         if manual > 0 {
-            rows.push(QueueRow::Header(t("ui.queue_next_in")));
+            rows.push(QueueRow::Header(self.t(keys::ui::QUEUE_NEXT_IN)));
         }
         for (ix, track) in self.data.queue.iter().enumerate() {
             if ix == manual {
                 rows.push(QueueRow::Header(match self.playing_context_name() {
-                    Some(name) => t("ui.queue_next_from").replace("{}", &name),
-                    None => t("ui.queue_next_up"),
+                    Some(name) => self.t(keys::ui::queue_next_from(name)),
+                    None => self.t(keys::ui::QUEUE_NEXT_UP),
                 }));
             }
             rows.push(QueueRow::Track(ix, track));
@@ -511,6 +511,9 @@ impl AppState {
 
     fn playing_context_name(&self) -> Option<String> {
         let context = self.playback.playing_context.as_ref()?;
+        if let Some(list) = BuiltInList::from_id(&context.context_id) {
+            return Some(self.t(list.title_key()));
+        }
         if context.is_album {
             self.data
                 .saved_albums
@@ -855,8 +858,8 @@ impl AppState {
         // 0. Liked Songs (Always at the top)
         view.push(LibraryNode::Playlist {
             playlist: crate::models::Playlist {
-                id: "LIKED_SONGS".to_string(),
-                name: "Liked Songs".to_string(),
+                id: BuiltInList::LikedSongs.id().to_string(),
+                name: self.t(BuiltInList::LikedSongs.title_key()),
                 owner_id: "spotify".to_string(),
                 ..Default::default()
             },
@@ -868,9 +871,9 @@ impl AppState {
         {
             view.push(LibraryNode::Playlist {
                 playlist: crate::models::Playlist {
-                    id: "local-library".to_string(),
-                    name: "Local Music".to_string(),
-                    owner: "Local".to_string(),
+                    id: BuiltInList::LocalMusic.id().to_string(),
+                    name: self.t(BuiltInList::LocalMusic.title_key()),
+                    owner: self.t(keys::ui::LOCAL),
                     owner_id: "local".to_string(),
                     ..Default::default()
                 },
@@ -1229,7 +1232,10 @@ mod tests {
         let mut state = AppState::new();
         state.show_generated_tracks(
             Vec::new(),
-            TrackListContext::generated("TOP_TRACKS", "Top Tracks"),
+            TrackListContext::generated(
+                BuiltInList::TopTracks.id(),
+                BuiltInList::TopTracks.default_title(),
+            ),
         );
 
         let context = state.data.active_tracklist_context.as_ref().unwrap();
@@ -1323,9 +1329,14 @@ mod tests {
     fn t_looks_up_the_configured_language() {
         let mut state = AppState::new();
         state.ui.library_config.language = "zh-CN".to_string();
-        let translated = state.t("ui.queue_next_up");
-        assert_eq!(translated, crate::i18n::t("ui.queue_next_up", "zh-CN"));
-        assert_ne!(translated, crate::i18n::t("ui.queue_next_up", "en"));
+        let translated = state.t(keys::ui::QUEUE_NEXT_UP);
+        assert_eq!(translated, crate::i18n::t(keys::ui::QUEUE_NEXT_UP, "zh-CN"));
+        assert_ne!(translated, crate::i18n::t(keys::ui::QUEUE_NEXT_UP, "en"));
+        state.ui.library_config.language = "fr".to_string();
+        assert_eq!(
+            state.t(keys::ui::queue_next_from("Mix")),
+            crate::i18n::t(keys::ui::queue_next_from("Mix"), "en")
+        );
     }
 
     #[test]

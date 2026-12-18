@@ -52,7 +52,7 @@ pub fn settings_modal(
                     .text_base()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(c.colors.fg)
-                    .child(c.t("desktop.settings.title")),
+                    .child(c.t(keys::desktop::settings::TITLE)),
             )
             .child(
                 div()
@@ -76,18 +76,18 @@ fn general_section(
     cx: &mut Context<EchoApp>,
 ) -> Vec<Div> {
     let language_row = c.row(
-        c.t("desktop.settings.language"),
+        c.t(keys::desktop::settings::LANGUAGE),
         None,
         true,
         c.dropdown(
             "lang",
-            [("English", "en"), ("简体中文", "zh-CN")]
+            echo_core::i18n::Locale::ALL
                 .into_iter()
-                .map(|(label, code)| {
+                .map(|locale| {
                     (
-                        label.into(),
-                        SettingChange::Command(format!("lang {code}")),
-                        config.language == code,
+                        locale.name().into(),
+                        SettingChange::Command(format!("lang {}", locale.code())),
+                        c.locale == locale,
                     )
                 })
                 .collect(),
@@ -97,7 +97,7 @@ fn general_section(
     );
 
     let tray_row = c.row(
-        c.t("desktop.settings.tray"),
+        c.t(keys::desktop::settings::TRAY),
         None,
         true,
         c.toggle(
@@ -109,7 +109,7 @@ fn general_section(
     );
 
     let sort_row = c.row(
-        c.t("desktop.settings.order"),
+        c.t(keys::desktop::settings::ORDER),
         None,
         true,
         c.dropdown(
@@ -118,14 +118,26 @@ fn general_section(
                 use echo_core::config::SortMode;
                 [
                     // The manual drag-and-drop order.
-                    ("order_custom", "default", SortMode::Default),
-                    ("order_alpha", "alpha", SortMode::Alphabetical),
-                    ("order_creator", "creator", SortMode::Creator),
+                    (
+                        keys::desktop::settings::ORDER_CUSTOM,
+                        "default",
+                        SortMode::Default,
+                    ),
+                    (
+                        keys::desktop::settings::ORDER_ALPHA,
+                        "alpha",
+                        SortMode::Alphabetical,
+                    ),
+                    (
+                        keys::desktop::settings::ORDER_CREATOR,
+                        "creator",
+                        SortMode::Creator,
+                    ),
                 ]
                 .into_iter()
                 .map(|(key, name, mode)| {
                     (
-                        c.t(&format!("desktop.settings.{key}")),
+                        c.t(key),
                         SettingChange::Command(format!("sort {name}")),
                         config.sort_mode == mode,
                     )
@@ -138,7 +150,7 @@ fn general_section(
     );
 
     let relative_row = c.row(
-        c.t("desktop.settings.relative"),
+        c.t(keys::desktop::settings::RELATIVE),
         None,
         true,
         c.toggle(
@@ -153,7 +165,7 @@ fn general_section(
     );
 
     let mut rows = vec![
-        c.heading(c.t("desktop.settings.general"), None),
+        c.heading(c.t(keys::desktop::settings::GENERAL), None),
         language_row,
     ];
     if !cfg!(target_os = "macos") {
@@ -184,7 +196,7 @@ fn appearance_section(
         }
     };
     let theme_row = c.row(
-        c.t("desktop.theme"),
+        c.t(keys::desktop::THEME),
         None,
         true,
         c.button("settings-theme", theme_label.into(), false)
@@ -198,7 +210,7 @@ fn appearance_section(
     );
 
     let mode_row = c.row(
-        c.t("desktop.settings.mode"),
+        c.t(keys::desktop::settings::MODE),
         None,
         true,
         c.segmented(
@@ -207,7 +219,7 @@ fn appearance_section(
                 .into_iter()
                 .map(|mode| {
                     (
-                        c.t(&format!("desktop.theme_mode.{}", mode.name())),
+                        c.t(theme_mode_key(mode)),
                         format!("mode {}", mode.name()),
                         theme_mode == mode,
                     )
@@ -218,7 +230,7 @@ fn appearance_section(
     );
 
     let pixelate_row = c.row(
-        c.t("desktop.settings.pixelate"),
+        c.t(keys::desktop::settings::PIXELATE),
         None,
         true,
         c.dropdown(
@@ -228,7 +240,7 @@ fn appearance_section(
                 .map(|n| {
                     (
                         if n == 0 {
-                            c.t("ui.off")
+                            c.t(keys::ui::OFF)
                         } else {
                             SharedString::from(format!("{n} px"))
                         },
@@ -243,7 +255,7 @@ fn appearance_section(
     );
 
     let backdrop_row = c.row(
-        c.t("desktop.settings.backdrop"),
+        c.t(keys::desktop::settings::BACKDROP),
         None,
         true,
         c.dropdown(
@@ -252,7 +264,7 @@ fn appearance_section(
                 .into_iter()
                 .map(|mode| {
                     (
-                        c.t(&format!("desktop.settings.backdrops.{}", mode.name())),
+                        c.t(backdrop_key(mode)),
                         SettingChange::Command(format!("backdrop {}", mode.name())),
                         config.immersive_backdrop == mode,
                     )
@@ -264,7 +276,7 @@ fn appearance_section(
     );
 
     let visualizer_row = c.row(
-        c.t("desktop.settings.visualizer"),
+        c.t(keys::desktop::settings::VISUALIZER),
         None,
         true,
         // `:vis` flips the visualizer; it takes no argument.
@@ -277,7 +289,7 @@ fn appearance_section(
     );
 
     let bins_row = c.row(
-        c.t("desktop.settings.bins"),
+        c.t(keys::desktop::settings::BINS),
         None,
         config.enable_visualizer,
         c.dropdown(
@@ -298,7 +310,7 @@ fn appearance_section(
     );
 
     vec![
-        c.heading(c.t("desktop.settings.appearance"), None),
+        c.heading(c.t(keys::desktop::settings::APPEARANCE), None),
         theme_row,
         mode_row,
         pixelate_row,
@@ -315,7 +327,7 @@ fn audio_section(
 ) -> Vec<Div> {
     let Colors { palette, fg, .. } = c.colors;
     let bitrate_row = c.row(
-        c.t("desktop.settings.quality"),
+        c.t(keys::desktop::settings::QUALITY),
         None,
         true,
         c.dropdown(
@@ -337,7 +349,7 @@ fn audio_section(
 
     let normalisation = config.normalisation;
     let normalisation_row = c.row(
-        c.t("desktop.settings.normalisation"),
+        c.t(keys::desktop::settings::NORMALISATION),
         None,
         true,
         c.toggle(
@@ -380,8 +392,8 @@ fn audio_section(
                 .child(label)
         };
     let pregain_row = c.row(
-        c.t("desktop.settings.pregain"),
-        Some(c.t("desktop.settings.pregain_desc")),
+        c.t(keys::desktop::settings::PREGAIN),
+        Some(c.t(keys::desktop::settings::PREGAIN_DESC)),
         normalisation,
         div()
             .flex_none()
@@ -404,8 +416,8 @@ fn audio_section(
 
     vec![
         c.heading(
-            c.t("desktop.settings.audio"),
-            Some(c.t("desktop.settings.next_launch")),
+            c.t(keys::desktop::settings::AUDIO),
+            Some(c.t(keys::desktop::settings::NEXT_LAUNCH)),
         ),
         bitrate_row,
         normalisation_row,
@@ -421,7 +433,7 @@ fn local_section(
 ) -> Vec<Div> {
     let path_focused = app.settings_path_field.read(cx).is_focused(window);
     let path_unsaved = app.local_folder_unsaved(cx);
-    let placeholder = c.t("desktop.settings.folder_empty");
+    let placeholder = c.t(keys::desktop::settings::FOLDER_EMPTY);
     let colors = crate::views::text_field_colors(&c.colors);
     app.settings_path_field
         .update(cx, |field, _| field.configure(placeholder, colors));
@@ -466,9 +478,9 @@ fn local_section(
             c.button(
                 "settings-rescan",
                 c.t(if path_unsaved {
-                    "desktop.settings.set_folder"
+                    keys::desktop::settings::SET_FOLDER
                 } else {
-                    "desktop.settings.rescan"
+                    keys::desktop::settings::RESCAN
                 }),
                 false,
             )
@@ -479,7 +491,10 @@ fn local_section(
             })),
         );
 
-    vec![c.heading(c.t("desktop.settings.local"), None), local_row]
+    vec![
+        c.heading(c.t(keys::desktop::settings::LOCAL), None),
+        local_row,
+    ]
 }
 
 // The one control here that is neither a `:` command nor a config write: it runs a network
@@ -492,7 +507,7 @@ fn updates_section(
 ) -> Vec<Div> {
     let Colors { palette, muted, .. } = c.colors;
     let version_row = c.row(
-        c.t("desktop.settings.updates.version"),
+        c.t(keys::desktop::settings::updates::VERSION),
         None,
         true,
         div()
@@ -502,7 +517,7 @@ fn updates_section(
                 format!(
                     "{} {}",
                     echo_core::update::current_version(),
-                    echo_core::i18n::t("desktop.settings.updates.dev", &config.language)
+                    c.t(keys::desktop::settings::updates::DEV)
                 )
             } else {
                 echo_core::update::current_version().to_string()
@@ -510,11 +525,8 @@ fn updates_section(
             .into_any_element(),
     );
 
-    let translate = |key: &str, value: &str| -> SharedString {
-        SharedString::from(echo_core::i18n::t(key, &config.language).replace("{}", value))
-    };
     let auto_update_row = c.row(
-        c.t("desktop.settings.updates.auto"),
+        c.t(keys::desktop::settings::updates::AUTO),
         None,
         true,
         c.toggle(
@@ -527,32 +539,32 @@ fn updates_section(
     // The hint only appears when there is something to report: an installed update waiting
     // for a restart, or why the last attempt failed.
     let (update_label, update_hint, update_active) = match &app.update_state {
-        UpdateState::Idle => (c.t("desktop.settings.updates.check"), None, true),
-        UpdateState::Checking => (c.t("desktop.settings.updates.checking"), None, false),
-        UpdateState::UpToDate => (c.t("desktop.settings.updates.uptodate"), None, true),
+        UpdateState::Idle => (c.t(keys::desktop::settings::updates::CHECK), None, true),
+        UpdateState::Checking => (c.t(keys::desktop::settings::updates::CHECKING), None, false),
+        UpdateState::UpToDate => (c.t(keys::desktop::settings::updates::UPTODATE), None, true),
         UpdateState::Available(release) => (
-            translate("desktop.settings.updates.install", release.version()),
+            c.t(keys::desktop::settings::updates::install(release.version())),
             None,
             true,
         ),
         UpdateState::Downloading(percent) => (
-            translate("desktop.settings.updates.downloading", &percent.to_string()),
+            c.t(keys::desktop::settings::updates::downloading(percent)),
             None,
             false,
         ),
         UpdateState::Ready(version) => (
-            c.t("desktop.settings.updates.restart"),
-            Some(translate("desktop.settings.updates.installed", version)),
+            c.t(keys::desktop::settings::updates::RESTART),
+            Some(c.t(keys::desktop::settings::updates::installed(version))),
             false,
         ),
         UpdateState::Failed(message) => (
-            c.t("desktop.settings.updates.retry"),
+            c.t(keys::desktop::settings::updates::RETRY),
             Some(SharedString::from(message.clone())),
             true,
         ),
         // Nothing in-app can fix this one, so the button leaves for the releases page.
         UpdateState::Blocked(message) => (
-            c.t("desktop.settings.updates.open_releases"),
+            c.t(keys::desktop::settings::updates::OPEN_RELEASES),
             Some(SharedString::from(message.clone())),
             true,
         ),
@@ -577,18 +589,29 @@ fn updates_section(
         .into_any_element();
 
     let update_row = c.row(
-        c.t("desktop.settings.updates.label"),
+        c.t(keys::desktop::settings::updates::LABEL),
         update_hint,
         true,
         update_button,
     );
 
     vec![
-        c.heading(c.t("desktop.settings.updates.section"), None),
+        c.heading(c.t(keys::desktop::settings::updates::SECTION), None),
         version_row,
         auto_update_row,
         update_row,
     ]
+}
+
+fn backdrop_key(mode: echo_core::config::BackdropMode) -> Key {
+    use echo_core::config::BackdropMode;
+    match mode {
+        BackdropMode::Lights => keys::desktop::settings::backdrops::LIGHTS,
+        BackdropMode::Mesh => keys::desktop::settings::backdrops::MESH,
+        BackdropMode::Aurora => keys::desktop::settings::backdrops::AURORA,
+        BackdropMode::Vinyl => keys::desktop::settings::backdrops::VINYL,
+        BackdropMode::Nebula => keys::desktop::settings::backdrops::NEBULA,
+    }
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -608,23 +631,23 @@ fn with_current(offered: &[usize], current: usize) -> Vec<usize> {
 
 /// The colours and building blocks every settings row is made of.
 #[derive(Clone, Copy)]
-struct Controls<'a> {
+struct Controls {
     colors: Colors,
     open_dropdown: Option<&'static str>,
-    language: &'a str,
+    locale: echo_core::i18n::Locale,
 }
 
-impl<'a> Controls<'a> {
-    fn new(app: &'a EchoApp) -> Self {
+impl Controls {
+    fn new(app: &EchoApp) -> Self {
         Self {
             colors: app.colors(),
             open_dropdown: app.settings_dropdown,
-            language: &app.state.ui.library_config.language,
+            locale: echo_core::i18n::Locale::from_language(&app.state.ui.library_config.language),
         }
     }
 
-    fn t(&self, key: &str) -> SharedString {
-        SharedString::from(echo_core::i18n::t(key, self.language))
+    fn t(&self, key: impl Into<Message>) -> SharedString {
+        SharedString::from(self.locale.t(key))
     }
 
     /// A labelled row with its control on the right. Labels and hints arrive translated. A

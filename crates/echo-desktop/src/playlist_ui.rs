@@ -1,5 +1,6 @@
 use crate::EchoApp;
 use crate::text_field::{InputFilter, TextField, TextFieldEvent};
+use echo_core::i18n::keys;
 use echo_core::intent::{self, PlaylistEditFocus, PlaylistPageAction};
 use gpui::{AppContext, ClipboardItem, Context, Entity, SharedString, Subscription, Window};
 
@@ -105,7 +106,7 @@ impl EchoApp {
                 });
             }
         } else {
-            let placeholder = crate::views::tr(&self.state, "desktop.filter_playlists");
+            let placeholder = crate::views::tr(&self.state, keys::desktop::FILTER_PLAYLISTS);
             fields.filter.update(cx, |field, _| {
                 field.show_text(&self.state.ui.playlist_add_filter);
                 field.configure(placeholder, colors);
@@ -159,7 +160,7 @@ impl EchoApp {
         if let Some(link) = intent::page_context_link(&self.state) {
             cx.write_to_clipboard(ClipboardItem::new_string(link));
             self.state
-                .set_status(self.state.t("desktop.link_copied"), 3);
+                .set_status(self.state.t(keys::desktop::LINK_COPIED), 3);
         }
         cx.notify();
     }

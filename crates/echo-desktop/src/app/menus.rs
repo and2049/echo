@@ -338,10 +338,7 @@ impl EchoApp {
         };
 
         if let Some((id, name)) = album_id {
-            let message = self
-                .state
-                .t("messages.saved_to_library")
-                .replace("{}", &name);
+            let message = self.state.t(keys::messages::saved_to_library(&name));
             self.state.set_status(message, 3);
             self.dispatch(AppEvent::SaveAlbums(vec![id]));
         } else {

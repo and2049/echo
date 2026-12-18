@@ -7,7 +7,7 @@ pub fn playlist_add_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl 
     let selected = app.state.ui.selected_playlist_modal_index;
     // Materialized before the element closures capture anything from `app`.
     let choices = playlist_choices(&app.state);
-    let local_label = tr(&app.state, "ui.local");
+    let local_label = tr(&app.state, keys::ui::LOCAL);
     modal_backdrop("playlist-add-backdrop", true, cx, |this| {
         echo_core::action_menu::cancel_playlist_add(&mut this.state)
     })
@@ -27,7 +27,7 @@ pub fn playlist_add_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl 
                     .pb_2()
                     .text_sm()
                     .text_color(c.muted)
-                    .child(tr(&app.state, "desktop.playlist_add_title")),
+                    .child(tr(&app.state, keys::desktop::PLAYLIST_ADD_TITLE)),
             )
             .child(
                 div()

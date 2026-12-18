@@ -18,7 +18,10 @@ pub mod visualization;
 pub mod volume;
 
 use crate::config::AppConfig;
-use crate::events::{AppEvent, PlaybackSnapshot, WorkerEvent};
+use crate::events::{
+    AppEvent, AuthenticationFailure, PlaybackSnapshot, RequestFailure, WorkerEvent,
+};
+use crate::i18n::keys::{self, operations};
 use crate::models::{
     LocalLibrary, LocalPlaylist, LocalPlaylistEntry, PlaybackItem, PlaybackTarget, Track,
     TrackSource, stable_local_playlist_id,
@@ -233,7 +236,7 @@ async fn emit_local_snapshot(
             .send(media::MediaUpdate::Metadata {
                 title: item.title.clone(),
                 artist: item.artist.clone(),
-                album: "Local Music".to_string(),
+                album: crate::models::BuiltInList::LocalMusic.default_title(),
                 duration_ms: item.duration_ms,
                 cover_url: item.image_url.clone(),
             })
@@ -747,8 +750,8 @@ impl Worker {
                 let _ = self
                     .tx
                     .send(WorkerEvent::ApiRequestFailed {
-                        label: "Local playback".to_string(),
-                        message: error.to_string(),
+                        label: operations::LOCAL_PLAYBACK.into(),
+                        message: RequestFailure::Detail(error.to_string()),
                     })
                     .await;
                 LocalOutcome::TrackFailed
@@ -797,8 +800,8 @@ impl Worker {
                             }
                             Err(message) => {
                                 let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                    label: "Local scan".to_string(),
-                                    message,
+                                    label: operations::LOCAL_SCAN.into(),
+                                    message: RequestFailure::Detail(message),
                                 }).await;
                             }
                         }
@@ -841,8 +844,8 @@ impl Worker {
                         }
                         Some(Err(api::SpotifyAuthError::TemporaryFailure(message))) => {
                             let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                label: "Spotify authentication".to_string(),
-                                message,
+                                label: operations::SPOTIFY_AUTHENTICATION.into(),
+                                message: RequestFailure::Detail(message),
                             }).await;
                         }
                         _ => {}
@@ -968,12 +971,12 @@ impl Worker {
                         }
                         failed => {
                             let message = match failed {
-                                Some((_, Err(error))) => error.to_string(),
-                                _ => "Spotify sign-in stopped unexpectedly".to_string(),
+                                Some((_, Err(error))) => AuthenticationFailure::Detail(error.to_string()),
+                                _ => AuthenticationFailure::Interrupted,
                             };
                             spotify_opt = None;
                             api_client = None;
-                            let _ = self.tx.send(WorkerEvent::SpotifyAuthenticationFailed { message }).await;
+                            let _ = self.tx.send(WorkerEvent::SpotifyAuthenticationFailed(message)).await;
                         }
                     }
                 }
@@ -994,9 +997,9 @@ impl Worker {
                                         let _ = auth_tx.send((config, result));
                                     });
                                 } else {
-                                    let _ = self.tx.send(WorkerEvent::SpotifyAuthenticationFailed {
-                                        message: "Spotify developer credentials are not configured".to_string(),
-                                    }).await;
+                                    let _ = self.tx.send(WorkerEvent::SpotifyAuthenticationFailed(
+                                        AuthenticationFailure::MissingCredentials,
+                                    )).await;
                                 }
                             }
                             AppEvent::LoadContextTracks(context) => {
@@ -1025,8 +1028,8 @@ impl Worker {
                                     Err(e) => {
                                         _local_watcher = None;
                                         let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                            label: "Local watcher".to_string(),
-                                            message: e.to_string(),
+                                            label: operations::LOCAL_WATCHER.into(),
+                                            message: RequestFailure::Detail(e.to_string()),
                                         }).await;
                                     }
                                 }
@@ -1038,8 +1041,8 @@ impl Worker {
                                     schedule_local_scan(path, &local_scan_tx, &mut local_scan_inflight, &mut pending_local_scan);
                                 } else {
                                     let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                        label: "Local scan".to_string(),
-                                        message: "no local music path configured".to_string(),
+                                        label: operations::LOCAL_SCAN.into(),
+                                        message: keys::errors::NO_MUSIC_PATH.into(),
                                     }).await;
                                 }
                             }
@@ -1098,12 +1101,12 @@ impl Worker {
                                         // rejects — fall back to playing it standalone.
                                         PlaybackTarget::SpotifyContextJump { context_id, is_album } => {
                                             match sp.play_track(context_id, &track_id, *is_album).await {
-                                                Err(_) => sp.play_track("LIKED_SONGS", &track_id, false).await,
+                                                Err(_) => sp.play_track(crate::models::BuiltInList::LikedSongs.id(), &track_id, false).await,
                                                 ok => ok,
                                             }
                                         }
                                         PlaybackTarget::SpotifyTrack { track_id } => {
-                                            sp.play_track("LIKED_SONGS", track_id, false).await
+                                            sp.play_track(crate::models::BuiltInList::LikedSongs.id(), track_id, false).await
                                         }
                                         PlaybackTarget::SpotifyTracks { track_ids, selected_index } => {
                                             sp.play_uris(track_ids, *selected_index).await
@@ -1145,7 +1148,7 @@ impl Worker {
                                         Err(e) => {
                                             let _ = std::fs::write(crate::config::debug_log_path("echo-debug-worker.log"), format!("Worker PlayTrack failed: {:?}", e));
                                             let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                                label: "playback".to_string(),
+                                                label: operations::PLAYBACK.into(),
                                                 message: crate::worker::errors::playback_error_message(&e),
                                             }).await;
                                         }
@@ -1190,7 +1193,7 @@ impl Worker {
                                         Err(e) => {
                                             let _ = std::fs::write(crate::config::debug_log_path("echo-debug-worker.log"), format!("Worker PlayContext failed: {:?}", e));
                                             let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                                label: "playback".to_string(),
+                                                label: operations::PLAYBACK.into(),
                                                 message: crate::worker::errors::playback_error_message(&e),
                                             }).await;
                                         }
@@ -1210,7 +1213,7 @@ impl Worker {
                                             sync_interval.reset_after(std::time::Duration::from_secs(12));
                                         }
                                         Err(error) => {
-                                            let _ = self.tx.send(WorkerEvent::ApiRequestFailed { label: "playback".into(), message: crate::worker::errors::playback_error_message(&error) }).await;
+                                            let _ = self.tx.send(WorkerEvent::ApiRequestFailed { label: operations::PLAYBACK.into(), message: crate::worker::errors::playback_error_message(&error) }).await;
                                         }
                                     }
                                 }
@@ -1290,8 +1293,8 @@ impl Worker {
                                         }
                                         Err(error) => {
                                             let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                                label: "Seek".to_string(),
-                                                message: error.to_string(),
+                                                label: operations::SEEK.into(),
+                                                message: RequestFailure::Detail(error.to_string()),
                                             }).await;
                                         }
                                     }
@@ -1299,8 +1302,8 @@ impl Worker {
                                     && let Err(error) = sp.seek_to(progress_ms).await
                                 {
                                     let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                        label: "Seek".to_string(),
-                                        message: error.to_string(),
+                                        label: operations::SEEK.into(),
+                                        message: RequestFailure::Detail(error.to_string()),
                                     }).await;
                                 }
                             }
@@ -1369,8 +1372,8 @@ impl Worker {
                                 if active_source.is_local() {
                                     if track_ids.iter().any(|id| !id.starts_with("local:")) {
                                         let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                            label: "Local queue".to_string(),
-                                            message: "cross-source live queueing is not supported yet".to_string(),
+                                            label: operations::LOCAL_QUEUE.into(),
+                                            message: keys::errors::MIXED_QUEUE.into(),
                                         }).await;
                                         continue;
                                     }
@@ -1378,8 +1381,8 @@ impl Worker {
                                     let tracks = resolve_local_queue_tracks(&track_ids, &library);
                                     if tracks.is_empty() {
                                         let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                            label: "Local queue".to_string(),
-                                            message: "no queued local tracks were found in the local library".to_string(),
+                                            label: operations::LOCAL_QUEUE.into(),
+                                            message: keys::errors::MISSING_TRACKS.into(),
                                         }).await;
                                         continue;
                                     }
@@ -1389,8 +1392,8 @@ impl Worker {
                                     let _ = self.tx.send(WorkerEvent::TracksQueued(ids)).await;
                                 } else if track_ids.iter().any(|id| id.starts_with("local:")) {
                                     let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                        label: "Spotify queue".to_string(),
-                                        message: "local tracks can only be queued while local playback is active".to_string(),
+                                        label: operations::SPOTIFY_QUEUE.into(),
+                                        message: keys::errors::LOCAL_PLAYBACK_REQUIRED.into(),
                                     }).await;
                                 } else if let Some(sp) = spotify_opt.clone() {
                                     let tx = self.tx.clone();
@@ -1420,14 +1423,14 @@ impl Worker {
                                         let _ = self.tx.send(WorkerEvent::LocalPlaylistsLoaded(local_playlists)).await;
                                     } else {
                                         let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                            label: "Local playlist".to_string(),
-                                            message: "playlist not found".to_string(),
+                                            label: operations::LOCAL_PLAYLIST.into(),
+                                            message: keys::errors::MISSING_PLAYLIST.into(),
                                         }).await;
                                     }
                                 } else if track_ids.iter().any(|track| track.source == TrackSource::Local) {
                                     let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                        label: "Spotify playlist".to_string(),
-                                        message: "local tracks cannot be added to Spotify playlists".to_string(),
+                                        label: operations::SPOTIFY_PLAYLIST.into(),
+                                        message: keys::errors::LOCAL_TRACKS.into(),
                                     }).await;
                                 } else if let Some(sp) = spotify_opt.clone() {
                                     use rspotify::prelude::OAuthClient;
@@ -1544,7 +1547,7 @@ impl Worker {
                                             Err(e) => {
                                                 let _ = std::fs::write(crate::config::debug_log_path("echo-debug-reorder-err.log"), format!("Reorder error: {:?}", e));
                                                 let _ = tx.send(WorkerEvent::ApiRequestFailed {
-                                                    label: "Reorder".to_string(),
+                                                    label: operations::REORDER.into(),
                                                     message: errors::api_request_error_message(&e.into()),
                                                 }).await;
                                                 invalidate_playlist_context_cache(&playlist_id);
@@ -1707,8 +1710,8 @@ impl Worker {
                                     .is_some_and(|spirc| spirc.clear_queue().is_ok());
                                 if !cleared {
                                     let _ = self.tx.send(WorkerEvent::ApiRequestFailed {
-                                        label: "Clear queue".to_string(),
-                                        message: "the Spotify playback device is not running".to_string(),
+                                        label: keys::actions::CLEAR_QUEUE.into(),
+                                        message: keys::errors::DEVICE_OFFLINE.into(),
                                     }).await;
                                 }
                             }

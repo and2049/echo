@@ -2,6 +2,7 @@ use tokio::sync::mpsc;
 
 use crate::events::WorkerEvent;
 use crate::home::HomeFeed;
+use crate::i18n::{Key, keys};
 use crate::models::{Album, DiscographyFilter};
 
 struct HomeRequest {
@@ -48,7 +49,7 @@ async fn send_loaded<T>(
     tx: mpsc::Sender<WorkerEvent>,
     result: anyhow::Result<Option<T>>,
     loaded: impl FnOnce(T) -> WorkerEvent,
-    label: &str,
+    label: Key,
     log_name: &str,
 ) {
     match result {
@@ -85,7 +86,7 @@ pub fn spawn_top_tracks(
         };
         let result = api.top_tracks(range, on_first_page).await;
         let loaded = WorkerEvent::TopTracksLoaded;
-        send_loaded(tx, result, loaded, "Top tracks", "top_tracks").await;
+        send_loaded(tx, result, loaded, keys::library::TOP_TRACKS, "top_tracks").await;
     });
 }
 
@@ -101,7 +102,14 @@ pub fn spawn_top_artists(
         let _request = request;
         let result = api.top_artists(range).await;
         let loaded = WorkerEvent::TopArtistsLoaded;
-        send_loaded(tx, result, loaded, "Top artists", "top_artists").await;
+        send_loaded(
+            tx,
+            result,
+            loaded,
+            keys::library::TOP_ARTISTS,
+            "top_artists",
+        )
+        .await;
     });
 }
 
@@ -113,7 +121,14 @@ pub fn spawn_recently_played(api_client: Option<EchoSpotifyClient>, tx: mpsc::Se
         let _request = request;
         let result = api.recently_played().await;
         let loaded = WorkerEvent::RecentlyPlayedLoaded;
-        send_loaded(tx, result, loaded, "Recently played", "recently_played").await;
+        send_loaded(
+            tx,
+            result,
+            loaded,
+            keys::library::RECENTLY_PLAYED,
+            "recently_played",
+        )
+        .await;
     });
 }
 
@@ -128,7 +143,14 @@ pub fn spawn_followed_artists(
     tokio::spawn(async move {
         let result = api.third_party_only().followed_artists().await;
         let loaded = WorkerEvent::FollowedArtistsLoaded;
-        send_loaded(tx, result, loaded, "Followed artists", "followed_artists").await;
+        send_loaded(
+            tx,
+            result,
+            loaded,
+            keys::operations::FOLLOWED_ARTISTS,
+            "followed_artists",
+        )
+        .await;
     });
 }
 
@@ -145,9 +167,9 @@ pub fn spawn_set_artist_followed(
     };
     tokio::spawn(async move {
         let label = if follow {
-            "Follow artist"
+            keys::operations::FOLLOW_ARTIST
         } else {
-            "Unfollow artist"
+            keys::operations::UNFOLLOW_ARTIST
         };
         if let Err(e) = api.set_artist_followed(&artist_id, follow).await {
             send_api_error(tx.clone(), label, "set_artist_followed", e).await;
@@ -156,7 +178,15 @@ pub fn spawn_set_artist_followed(
             Ok(artists) => {
                 let _ = tx.send(WorkerEvent::FollowedArtistsLoaded(artists)).await;
             }
-            Err(e) => send_api_error(tx, "Followed artists", "followed_artists", e).await,
+            Err(e) => {
+                send_api_error(
+                    tx,
+                    keys::operations::FOLLOWED_ARTISTS,
+                    "followed_artists",
+                    e,
+                )
+                .await
+            }
         }
     });
 }
@@ -189,7 +219,7 @@ pub fn spawn_whats_new(api_client: Option<EchoSpotifyClient>, tx: mpsc::Sender<W
             Ok(Some(artists)) => artists,
             Ok(None) => return,
             Err(e) => {
-                send_api_error(tx, "What's New", "whats_new", e).await;
+                send_api_error(tx, keys::desktop::WHATS_NEW, "whats_new", e).await;
                 return;
             }
         };
@@ -212,7 +242,7 @@ pub fn spawn_whats_new(api_client: Option<EchoSpotifyClient>, tx: mpsc::Sender<W
                     }
                 }
                 Err(error) if super::api::rate_limit::is_probable_rate_limit(&error) => {
-                    send_api_error(tx, "What's New", "whats_new", error).await;
+                    send_api_error(tx, keys::desktop::WHATS_NEW, "whats_new", error).await;
                     return;
                 }
                 Err(_) => {}
@@ -261,7 +291,7 @@ pub fn spawn_recent_contexts(api_client: Option<EchoSpotifyClient>, tx: mpsc::Se
             tx,
             result,
             loaded,
-            "Recently played contexts",
+            keys::library::RECENTLY_PLAYED,
             "recent_contexts",
         )
         .await;
@@ -292,7 +322,7 @@ fn recent_releases(albums: &[Album], cutoff: &str) -> Vec<Album> {
 
 async fn send_api_error(
     tx: mpsc::Sender<WorkerEvent>,
-    label: &str,
+    label: Key,
     log_name: &str,
     err: anyhow::Error,
 ) {
@@ -300,7 +330,7 @@ async fn send_api_error(
     super::api::client::log_api(&format!("{log_name} err: {err:?}"));
     let _ = tx
         .send(WorkerEvent::ApiRequestFailed {
-            label: label.to_string(),
+            label: label.into(),
             message,
         })
         .await;
@@ -350,7 +380,13 @@ mod tests {
         let marker = format!("earlier line {}", std::process::id());
         super::super::api::client::log_api(&marker);
         let (tx, mut rx) = mpsc::channel(1);
-        send_api_error(tx, "Top tracks", "top_tracks", anyhow::anyhow!("boom")).await;
+        send_api_error(
+            tx,
+            keys::library::TOP_TRACKS,
+            "top_tracks",
+            anyhow::anyhow!("boom"),
+        )
+        .await;
 
         let log =
             std::fs::read_to_string(crate::config::debug_log_path("echo-debug-api.log")).unwrap();

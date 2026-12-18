@@ -24,7 +24,7 @@ pub fn spawn_load(
 ) {
     tokio::spawn(async move {
         let api = api.as_ref();
-        if context.id == "LIKED_SONGS" {
+        if context.id == crate::models::BuiltInList::LikedSongs.id() {
             load_liked_songs(api, context, &tx, policy).await;
         } else if context.is_album() {
             load_album_tracks(&sp, api, context, &tx, policy).await;
@@ -152,8 +152,12 @@ async fn send_loaded(
             Err(error) => {
                 let _ = tx
                     .send(WorkerEvent::ApiRequestFailed {
-                        label: context.title.clone(),
-                        message: error.to_string(),
+                        label: crate::models::BuiltInList::from_id(&context.id)
+                            .map(|list| list.title_key().into())
+                            .unwrap_or_else(|| {
+                                crate::events::RequestLabel::Title(context.title.clone())
+                            }),
+                        message: super::errors::api_request_error_message(&error),
                     })
                     .await;
                 None

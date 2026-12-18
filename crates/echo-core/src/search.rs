@@ -1,4 +1,8 @@
-use crate::{app::SearchTab, models::SearchResults};
+use crate::{
+    app::SearchTab,
+    i18n::{Message, keys},
+    models::SearchResults,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchRow {
@@ -12,19 +16,19 @@ pub struct TopResult {
     pub id: String,
     pub kind: SearchTab,
     pub title: String,
-    pub subtitle: String,
     pub credit: String,
     pub image_url: Option<String>,
     pub row: SearchRow,
 }
 
 impl TopResult {
-    pub fn subtitle_key(&self) -> &'static str {
+    pub fn subtitle_message(&self) -> Message {
+        let credit = &self.credit;
         match self.kind {
-            SearchTab::Artists => "desktop.search_artist_type",
-            SearchTab::Albums => "desktop.search_album_type",
-            SearchTab::Playlists => "desktop.search_playlist_type",
-            _ => "desktop.search_song_type",
+            SearchTab::Artists => keys::desktop::SEARCH_ARTIST_TYPE.into(),
+            SearchTab::Albums => keys::desktop::search_album_type(credit),
+            SearchTab::Playlists => keys::desktop::search_playlist_type(credit),
+            _ => keys::desktop::search_song_type(credit),
         }
     }
 
@@ -34,7 +38,7 @@ impl TopResult {
 }
 
 pub fn search_row_item(results: &SearchResults, row: SearchRow) -> Option<TopResult> {
-    let (id, title, credit, image_url, label) = match row.tab {
+    let (id, title, credit, image_url) = match row.tab {
         SearchTab::Artists => {
             let v = results.artists.get(row.index)?;
             (
@@ -42,7 +46,6 @@ pub fn search_row_item(results: &SearchResults, row: SearchRow) -> Option<TopRes
                 v.name.clone(),
                 String::new(),
                 v.image_url.clone(),
-                "Artist",
             )
         }
         SearchTab::Albums => {
@@ -52,7 +55,6 @@ pub fn search_row_item(results: &SearchResults, row: SearchRow) -> Option<TopRes
                 v.name.clone(),
                 v.artist.clone(),
                 v.image_url.clone(),
-                "Album",
             )
         }
         SearchTab::Playlists => {
@@ -62,7 +64,6 @@ pub fn search_row_item(results: &SearchResults, row: SearchRow) -> Option<TopRes
                 v.name.clone(),
                 v.owner.clone(),
                 v.image_url.clone(),
-                "Playlist",
             )
         }
         SearchTab::Tracks => {
@@ -72,21 +73,14 @@ pub fn search_row_item(results: &SearchResults, row: SearchRow) -> Option<TopRes
                 v.name.clone(),
                 v.artist.clone(),
                 v.image_url.clone(),
-                "Song",
             )
         }
         SearchTab::All => return None,
-    };
-    let subtitle = if row.tab == SearchTab::Artists {
-        label.into()
-    } else {
-        format!("{label} • {credit}")
     };
     Some(TopResult {
         id,
         kind: row.tab,
         title,
-        subtitle,
         credit,
         image_url,
         row,
@@ -197,7 +191,7 @@ mod tests {
         let top = top_result(&results, "eCHO").unwrap();
         assert_eq!(top.kind, SearchTab::Artists);
         assert_eq!(top.id, "artist");
-        assert_eq!(top.subtitle, "Artist");
+        assert_eq!(crate::i18n::t(top.subtitle_message(), "en"), "Artist");
         assert_eq!(top.image_url.as_deref(), Some("portrait"));
         results.artists[0].name = "Echoes".into();
         assert_eq!(
@@ -221,7 +215,10 @@ mod tests {
         );
         results.artists[0].name = "Unrelated".into();
         assert_eq!(
-            top_result(&results, "echo").unwrap().subtitle,
+            crate::i18n::t(
+                top_result(&results, "echo").unwrap().subtitle_message(),
+                "en"
+            ),
             "Album • Artist"
         );
         assert!(top_result(&SearchResults::default(), "anything").is_none());
@@ -241,7 +238,10 @@ mod tests {
             top: false,
         };
         assert_eq!(
-            search_row_item(&results, row).unwrap().subtitle,
+            crate::i18n::t(
+                search_row_item(&results, row).unwrap().subtitle_message(),
+                "en"
+            ),
             "Song • Artist"
         );
         assert!(search_row_item(&results, SearchRow { index: 2, ..row }).is_none());

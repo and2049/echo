@@ -10,9 +10,9 @@ pub(super) fn queue_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl I
     let row_count = app.state.queue_rows().len();
     let recent = app.state.ui.queue_tab == QueueTab::Recent;
     let subtitle = if recent {
-        tr(&app.state, "desktop.recently_played").to_string()
+        tr(&app.state, keys::library::RECENTLY_PLAYED)
     } else {
-        tr(&app.state, "desktop.queue_upcoming").replace("{}", &count.to_string())
+        tr(&app.state, keys::desktop::queue_upcoming(count))
     };
 
     div()
@@ -31,20 +31,15 @@ pub(super) fn queue_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl I
                     div()
                         .text_lg()
                         .text_color(fg)
-                        .child(tr(&app.state, "ui.queue")),
+                        .child(tr(&app.state, keys::ui::QUEUE)),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(SharedString::from(subtitle)),
-                )
+                .child(div().text_xs().text_color(muted).child(subtitle))
                 .child(queue_tab_strip(app, cx)),
         )
         .child(if recent {
             recent_list(app, cx).into_any_element()
         } else if count == 0 {
-            centered_note(muted, tr(&app.state, "desktop.queue_empty"))
+            centered_note(muted, tr(&app.state, keys::desktop::QUEUE_EMPTY))
         } else {
             uniform_list(
                 "queue-rows",
@@ -76,7 +71,7 @@ pub(super) fn queue_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl I
                                 Err(text) => queue_header(
                                     text,
                                     (row_ix == 0 && has_manual)
-                                        .then(|| tr(&this.state, "actions.clear_queue")),
+                                        .then(|| tr(&this.state, keys::actions::CLEAR_QUEUE)),
                                     COMPACT_PILL,
                                     fg,
                                     muted,
@@ -108,12 +103,12 @@ fn queue_tab_strip(app: &EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement
         (
             QueueTab::Queue,
             "queue-tab-queue",
-            tr(&app.state, "ui.queue"),
+            tr(&app.state, keys::ui::QUEUE),
         ),
         (
             QueueTab::Recent,
             "queue-tab-recent",
-            tr(&app.state, "desktop.recent"),
+            tr(&app.state, keys::desktop::RECENT),
         ),
     ];
     div()
@@ -150,7 +145,7 @@ fn recent_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement
     let muted = app.colors().muted;
     let row_count = app.state.data.recent_plays.len();
     if row_count == 0 {
-        return centered_note(muted, tr(&app.state, "desktop.recent_empty"));
+        return centered_note(muted, tr(&app.state, keys::desktop::RECENT_EMPTY));
     }
     uniform_list(
         "recent-rows",
@@ -169,7 +164,7 @@ fn recent_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement
                         let played = echo_core::context_details::format_added_at_with(
                             now,
                             &record.played_at,
-                            &|key| tr(&this.state, key).to_string(),
+                            &|message| this.state.t(message),
                         );
                         Some((ix, record.track.clone(), played))
                     })
@@ -359,7 +354,7 @@ pub(super) fn queue_panel_body(
                     .pb_1()
                     .text_xs()
                     .text_color(muted)
-                    .child(tr(&app.state, "desktop.now_playing")),
+                    .child(tr(&app.state, keys::desktop::NOW_PLAYING)),
             )
             .child(
                 div()
@@ -383,7 +378,7 @@ pub(super) fn queue_panel_body(
             .child(section_rule(palette.border))
         })
         .child(if row_count == 0 {
-            centered_note(muted, tr(&app.state, "desktop.queue_empty"))
+            centered_note(muted, tr(&app.state, keys::desktop::QUEUE_EMPTY))
         } else {
             let list = uniform_list(
                 "queue-panel-rows",
@@ -407,7 +402,7 @@ pub(super) fn queue_panel_body(
                             if let Some(text) = header {
                                 return queue_header(
                                     text,
-                                    (ix == 0 && has_manual).then(|| tr(&this.state, "actions.clear_queue")),
+                                    (ix == 0 && has_manual).then(|| tr(&this.state, keys::actions::CLEAR_QUEUE)),
                                     TRACK_PILL,
                                     fg,
                                     muted,

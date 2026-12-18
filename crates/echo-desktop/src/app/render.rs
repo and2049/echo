@@ -5,6 +5,7 @@ impl Render for EchoApp {
         // Every theme change re-renders the app, so this is the one place that catches them
         // all (startup, the theme picker, a hot-reloaded theme file).
         self.dock_icon.sync(&self.state.ui.active_theme, cx);
+        self.sync_app_menus(cx);
         self.images.release(|image| {
             window.drop_image(image).ok();
         });
@@ -152,7 +153,7 @@ impl EchoApp {
                     .unwrap_or_else(|| {
                         format!(
                             "-- VISUAL --  {}",
-                            views::tr(&self.state, "desktop.visual_hint")
+                            views::tr(&self.state, keys::desktop::VISUAL_HINT)
                         )
                     }),
             ),
@@ -192,8 +193,10 @@ impl EchoApp {
         match &self.update_state {
             UpdateState::Ready(version) if !self.update_banner_dismissed => {
                 let palette = self.colors().palette;
-                let text = views::tr(&self.state, "desktop.settings.updates.installed")
-                    .replace("{}", version);
+                let text = views::tr(
+                    &self.state,
+                    keys::desktop::settings::updates::installed(version),
+                );
                 Some(
                     div()
                         .flex_none()
@@ -220,7 +223,7 @@ impl EchoApp {
                                 .on_click(cx.listener(|this, _, _, cx| this.restart_updated(cx)))
                                 .child(views::tr(
                                     &self.state,
-                                    "desktop.settings.updates.restart_now",
+                                    keys::desktop::settings::updates::RESTART_NOW,
                                 )),
                         )
                         .child(
@@ -231,7 +234,10 @@ impl EchoApp {
                                     this.update_banner_dismissed = true;
                                     cx.notify();
                                 }))
-                                .child(views::tr(&self.state, "desktop.settings.updates.later")),
+                                .child(views::tr(
+                                    &self.state,
+                                    keys::desktop::settings::updates::LATER,
+                                )),
                         )
                         .into_any_element(),
                 )

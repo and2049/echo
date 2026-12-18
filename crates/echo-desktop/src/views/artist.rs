@@ -32,9 +32,9 @@ fn follow_button(app: &EchoApp, artist_id: &str, cx: &mut Context<EchoApp>) -> i
         .iter()
         .any(|artist| artist.id == artist_id);
     let label = if following {
-        tr(&app.state, "desktop.following")
+        tr(&app.state, keys::desktop::FOLLOWING)
     } else {
-        tr(&app.state, "desktop.follow")
+        tr(&app.state, keys::desktop::FOLLOW)
     };
     div()
         .id("artist-follow")
@@ -61,9 +61,9 @@ pub(super) fn artist_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl 
     let Colors { fg, muted, .. } = app.colors();
     let is_top = app.state.ui.artist_list_source == echo_core::app::ArtistListSource::Top;
     let title = if is_top {
-        tr(&app.state, "desktop.top_artists")
+        tr(&app.state, keys::library::TOP_ARTISTS)
     } else {
-        tr(&app.state, "ui.artists")
+        tr(&app.state, keys::ui::ARTISTS)
     };
     let count = app.state.artist_list().len();
 
@@ -85,7 +85,7 @@ pub(super) fn artist_list(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl 
                 .when(is_top, |el| el.child(range_switcher(app, cx))),
         )
         .child(if count == 0 {
-            centered_note(muted, tr(&app.state, "desktop.loading"))
+            centered_note(muted, tr(&app.state, keys::desktop::LOADING))
         } else {
             uniform_list(
                 "artist-rows",
@@ -173,29 +173,22 @@ pub(super) fn whats_new(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl In
                         .flex_grow(1.0)
                         .text_lg()
                         .text_color(fg)
-                        .child(tr(&app.state, "desktop.whats_new")),
+                        .child(tr(&app.state, keys::desktop::WHATS_NEW)),
                 )
                 .when_some(progress, |el, (done, total)| {
-                    el.child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(SharedString::from(
-                                tr(&app.state, "desktop.whats_new_checking")
-                                    .replace("{done}", &done.to_string())
-                                    .replace("{total}", &total.to_string()),
-                            )),
-                    )
+                    el.child(div().flex_none().text_xs().text_color(muted).child(tr(
+                        &app.state,
+                        keys::desktop::whats_new_checking(done, total),
+                    )))
                 }),
         )
         .child(if count == 0 {
             centered_note(
                 muted,
                 if scanning {
-                    tr(&app.state, "desktop.loading")
+                    tr(&app.state, keys::desktop::LOADING)
                 } else {
-                    tr(&app.state, "desktop.whats_new_empty")
+                    tr(&app.state, keys::desktop::WHATS_NEW_EMPTY)
                 },
             )
         } else {
@@ -272,7 +265,7 @@ pub(super) fn artist_page(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> AnyEl
     let muted = app.colors().muted;
 
     let Some(data) = app.state.data.artist_page_data.clone() else {
-        return centered_note(muted, tr(&app.state, "desktop.loading_artist"));
+        return centered_note(muted, tr(&app.state, keys::desktop::LOADING_ARTIST));
     };
 
     let filter = app.state.ui.artist_discography_filter;
@@ -296,7 +289,7 @@ pub(super) fn artist_page(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> AnyEl
                     .pb_1()
                     .text_xs()
                     .text_color(muted)
-                    .child(tr(&app.state, "desktop.popular")),
+                    .child(tr(&app.state, keys::desktop::POPULAR)),
             )
             .child(if top_len == 0 {
                 div()
@@ -305,7 +298,7 @@ pub(super) fn artist_page(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> AnyEl
                     .py_2()
                     .text_sm()
                     .text_color(muted)
-                    .child(tr(&app.state, "desktop.loading"))
+                    .child(tr(&app.state, keys::desktop::LOADING))
                     .into_any_element()
             } else {
                 uniform_list(
@@ -338,12 +331,12 @@ pub(super) fn artist_page(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> AnyEl
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child(tr(&app.state, "desktop.albums_section")),
+                        .child(tr(&app.state, keys::desktop::ALBUMS_SECTION)),
                 )
                 .child(discography_switcher(app, cx)),
         )
         .child(if loading {
-            centered_note(muted, tr(&app.state, "desktop.loading_albums"))
+            centered_note(muted, tr(&app.state, keys::desktop::LOADING_ALBUMS))
         } else {
             uniform_list(
                 "artist-album-rows",
@@ -424,7 +417,7 @@ fn artist_header(
                     div()
                         .text_xs()
                         .text_color(c.muted)
-                        .child(SharedString::from(format!("{count} albums"))),
+                        .child(tr(&app.state, keys::artist::albums(count))),
                 ),
         )
         .child(follow_button(app, &data.artist_id, cx))
@@ -534,9 +527,9 @@ fn artist_album_rows(
     let more_label = tr(
         &this.state,
         if this.state.data.artist_albums_loading {
-            "desktop.loading"
+            keys::desktop::LOADING
         } else {
-            "desktop.load_more"
+            keys::desktop::LOAD_MORE
         },
     );
 
@@ -574,7 +567,7 @@ fn artist_album_rows(
             let thumb = thumb_element(this, thumb_url.as_deref(), 26.0, false);
             let tracks_label = album
                 .track_count
-                .map(|n| format!("{n} tracks"))
+                .map(|n| tr(&this.state, keys::artist::tracks(n as usize)))
                 .unwrap_or_default();
             pill_row(
                 ix,
@@ -605,7 +598,7 @@ fn artist_album_rows(
                                 .w(px(70.0))
                                 .text_xs()
                                 .text_color(c.muted)
-                                .child(SharedString::from(tracks_label)),
+                                .child(tracks_label),
                         )
                 },
             )

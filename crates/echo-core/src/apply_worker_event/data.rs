@@ -3,8 +3,9 @@ use tokio::sync::mpsc;
 use crate::{
     app::{self, AppState},
     events::WorkerEvent,
+    i18n::keys,
     image_tasks,
-    models::{SearchResults, Track, TrackListContext},
+    models::{BuiltInList, SearchResults, Track, TrackListContext},
 };
 
 pub fn handle_home_feed_finished(
@@ -105,7 +106,7 @@ pub fn handle_liked_songs_updated(
         .data
         .active_tracklist_context
         .clone()
-        .filter(|context| context.id == "LIKED_SONGS")
+        .filter(|context| context.id == BuiltInList::LikedSongs.id())
     else {
         return;
     };
@@ -115,7 +116,7 @@ pub fn handle_liked_songs_updated(
 }
 
 pub fn handle_tracks_load_failed(state: &mut AppState, message: String) {
-    state.set_status(format!("Unable to load tracks: {message}"), 5);
+    state.set_status(state.t(keys::messages::tracks_load_failed(message)), 5);
 }
 
 pub fn handle_search_results_loaded(state: &mut AppState, results: SearchResults) {
@@ -125,7 +126,9 @@ pub fn handle_search_results_loaded(state: &mut AppState, results: SearchResults
     state.data.search_results = results;
     state.ui.selected_search_index = 0;
     state.ui.active_view = app::ActiveView::SearchResults;
-    state.ui.status_message = Some(format!("Search: {}", state.ui.search_context_query));
+    state.ui.status_message = Some(state.t(keys::messages::search_results(
+        &state.ui.search_context_query,
+    )));
 }
 
 pub fn handle_queue_loaded(state: &mut AppState, tracks: Vec<Track>) {
@@ -163,12 +166,7 @@ pub fn reconcile_manual_queue(manual: &mut Vec<String>, queue: &[Track]) {
 pub fn handle_tracks_queued(state: &mut AppState, track_ids: Vec<String>) {
     let count = track_ids.len();
     state.data.manual_queue.extend(track_ids);
-    state.set_status(
-        state
-            .t("messages.added_to_queue")
-            .replace("{}", &count.to_string()),
-        3,
-    );
+    state.set_status(state.t(keys::messages::added_to_queue(count)), 3);
 }
 
 pub fn handle_top_tracks_loaded(state: &mut AppState, tracks: Vec<Track>) {
@@ -177,7 +175,11 @@ pub fn handle_top_tracks_loaded(state: &mut AppState, tracks: Vec<Track>) {
         // The user opened Top Tracks while it was empty: finish the navigation now.
         let _ = crate::intent::open_top_tracks(state);
     } else {
-        refresh_open_generated_list(state, "TOP_TRACKS", &state.data.top_tracks.clone());
+        refresh_open_generated_list(
+            state,
+            BuiltInList::TopTracks.id(),
+            &state.data.top_tracks.clone(),
+        );
     }
 }
 
@@ -189,7 +191,7 @@ pub fn handle_recently_played_loaded(state: &mut AppState, tracks: Vec<Track>) {
     } else {
         refresh_open_generated_list(
             state,
-            "RECENTLY_PLAYED",
+            BuiltInList::RecentlyPlayed.id(),
             &state.data.recently_played.clone(),
         );
     }
@@ -402,6 +404,21 @@ mod tests {
     }
 
     #[test]
+    fn queued_tracks_status_counts_items() {
+        let mut state = AppState::new();
+        handle_tracks_queued(&mut state, ids(&["a"]));
+        assert_eq!(
+            state.ui.status_message.as_deref(),
+            Some("Added 1 item to queue")
+        );
+        handle_tracks_queued(&mut state, ids(&["b", "c"]));
+        assert_eq!(
+            state.ui.status_message.as_deref(),
+            Some("Added 2 items to queue")
+        );
+    }
+
+    #[test]
     fn queue_load_reconciles_what_tracks_queued_recorded() {
         let mut state = AppState::new();
         handle_tracks_queued(&mut state, ids(&["a", "b"]));
@@ -476,12 +493,17 @@ mod tests {
         let mut state = AppState::new();
         assert!(crate::intent::open_top_tracks(&mut state).is_some());
 
+        state.ui.library_config.language = "zh".into();
         super::super::misc::handle_api_request_failed(
             &mut state,
-            "Top tracks".to_string(),
-            "boom".to_string(),
+            keys::library::TOP_TRACKS.into(),
+            crate::events::RequestFailure::Detail("boom".into()),
         );
 
+        assert_eq!(
+            state.ui.status_message.as_deref(),
+            Some("热门曲目失败：boom")
+        );
         assert_eq!(state.ui.pending_browse_open, None);
     }
 }

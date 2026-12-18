@@ -3,6 +3,37 @@ use crate::models::{
 };
 use std::path::PathBuf;
 
+#[derive(Clone, Debug)]
+pub enum RequestLabel {
+    Operation(crate::i18n::Key),
+    Title(String),
+}
+
+impl From<crate::i18n::Key> for RequestLabel {
+    fn from(key: crate::i18n::Key) -> Self {
+        Self::Operation(key)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestFailure {
+    RateLimited(std::time::Duration),
+    Localized(crate::i18n::Message),
+    Detail(String),
+}
+
+impl From<crate::i18n::Key> for RequestFailure {
+    fn from(key: crate::i18n::Key) -> Self {
+        Self::Localized(key.into())
+    }
+}
+
+pub enum AuthenticationFailure {
+    MissingCredentials,
+    Interrupted,
+    Detail(String),
+}
+
 pub enum AppEvent {
     LoadContextTracks(TrackListContext),
     RefreshContextTracks(TrackListContext),
@@ -140,9 +171,7 @@ pub enum WorkerEvent {
     PlaybackProgress(u32),
     AuthenticationComplete,
     SpotifyReauthorizationRequired,
-    SpotifyAuthenticationFailed {
-        message: String,
-    },
+    SpotifyAuthenticationFailed(AuthenticationFailure),
     UserIdentityLoaded(String),
     PlaylistsLoaded(Vec<Playlist>),
     /// The Spotify rootlist, which carries the library's playlist folders.
@@ -153,10 +182,7 @@ pub enum WorkerEvent {
         description: String,
         public: bool,
     },
-    PlaylistOperationCompleted {
-        key: &'static str,
-        name: String,
-    },
+    PlaylistOperationCompleted(crate::i18n::Message),
     AlbumsLoaded(Vec<crate::models::Album>),
     LocalLibraryLoaded {
         library: crate::models::LocalLibrary,
@@ -173,8 +199,8 @@ pub enum WorkerEvent {
         message: String,
     },
     ApiRequestFailed {
-        label: String,
-        message: String,
+        label: RequestLabel,
+        message: RequestFailure,
     },
     AudioOutputUnavailable {
         message: String,

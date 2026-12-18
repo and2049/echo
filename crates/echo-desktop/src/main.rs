@@ -32,6 +32,7 @@ use echo_core::app::{ActiveView, AppMode, LibraryTab, SearchTab};
 use echo_core::apply_worker_event::apply_worker_event;
 use echo_core::config::RightPanel;
 use echo_core::events::AppEvent;
+use echo_core::i18n::{Locale, keys};
 use gpui::{
     App, Bounds, Context, Div, Entity, FocusHandle, Hsla, KeyBinding, Pixels, QuitMode,
     ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle, Window, WindowBounds,
@@ -312,36 +313,39 @@ pub(crate) struct EchoApp {
     shelf_scrub: Option<gpui::ScrollHandle>,
     panel_resizing: Option<PanelResize>,
     titlebar_should_move: bool,
+    menu_locale: Option<Locale>,
     focus_handle: FocusHandle,
     tokio: tokio::runtime::Handle,
 }
 
-fn mac_menus() -> Vec<gpui::Menu> {
+fn mac_menus(locale: Locale) -> Vec<gpui::Menu> {
+    use echo_core::i18n::keys::desktop::app_menu;
     use gpui::{Menu, MenuItem};
+    let t = |key| locale.t(key);
 
     vec![
         Menu {
             name: "echo".into(),
             disabled: false,
             items: vec![
-                MenuItem::action("Settings…", ToggleSettings),
-                MenuItem::action("Keyboard Shortcuts", ToggleHelp),
+                MenuItem::action(t(app_menu::SETTINGS), ToggleSettings),
+                MenuItem::action(t(app_menu::SHORTCUTS), ToggleHelp),
                 MenuItem::separator(),
-                MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
+                MenuItem::os_submenu(t(app_menu::SERVICES), gpui::SystemMenuType::Services),
                 MenuItem::separator(),
-                MenuItem::action("Hide echo", Hide),
-                MenuItem::action("Hide Others", HideOthers),
-                MenuItem::action("Show All", ShowAll),
+                MenuItem::action(t(app_menu::HIDE), Hide),
+                MenuItem::action(t(app_menu::HIDE_OTHERS), HideOthers),
+                MenuItem::action(t(app_menu::SHOW_ALL), ShowAll),
                 MenuItem::separator(),
-                MenuItem::action("Quit echo", Quit),
+                MenuItem::action(t(app_menu::QUIT), Quit),
             ],
         },
         Menu {
-            name: "Window".into(),
+            name: t(app_menu::WINDOW).into(),
             disabled: false,
             items: vec![
-                MenuItem::action("Minimize", MinimizeWindow),
-                MenuItem::action("Zoom", ZoomWindow),
+                MenuItem::action(t(app_menu::MINIMIZE), MinimizeWindow),
+                MenuItem::action(t(app_menu::ZOOM), ZoomWindow),
                 MenuItem::separator(),
             ],
         },
@@ -521,6 +525,7 @@ impl EchoApp {
             shelf_scrub: None,
             panel_resizing: None,
             titlebar_should_move: false,
+            menu_locale: None,
             focus_handle,
             tokio: tokio::runtime::Handle::current(),
         }
@@ -651,10 +656,9 @@ impl EchoApp {
             cx.quit();
             return true;
         }
-        let lang = &self.state.ui.library_config.language;
         let labels = tray::TrayLabels {
-            show: echo_core::i18n::t("desktop.tray.show", lang),
-            quit: echo_core::i18n::t("desktop.help.quit", lang),
+            show: self.state.t(keys::desktop::tray::SHOW),
+            quit: self.state.t(keys::desktop::help::QUIT),
         };
         let tx = cx.global::<Shell>().tray_tx.clone();
         cx.spawn(async move |_, cx| {
@@ -726,6 +730,17 @@ impl EchoApp {
         let _ = self.app_tx.send(event);
     }
 
+    fn sync_app_menus(&mut self, cx: &mut App) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let locale = Locale::from_language(&self.state.ui.library_config.language);
+        if self.menu_locale != Some(locale) {
+            self.menu_locale = Some(locale);
+            cx.set_menus(mac_menus(locale));
+        }
+    }
+
     pub(crate) fn colors(&self) -> theme::Colors {
         self.colors.get(&self.state.ui.active_theme)
     }
@@ -762,7 +777,6 @@ fn main() {
     // backups behind. Nothing holds them now.
     echo_core::update::sweep_backups();
 
-    echo_core::i18n::init();
     let boot = echo_core::bootstrap::init();
 
     // Explicit: closing the last window must not end the process, which is what lets the
@@ -827,7 +841,6 @@ fn bind_platform_keys(cx: &mut App) {
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-        cx.set_menus(mac_menus());
     }
 }
 

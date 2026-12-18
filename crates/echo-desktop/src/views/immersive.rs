@@ -138,7 +138,7 @@ pub fn immersive_view(
     let playback = &app.state.playback;
     let has_track = playback.playing_track_id.is_some();
     let title: SharedString = if playback.playing_track_title.is_empty() {
-        tr(&app.state, "desktop.nothing_playing")
+        tr(&app.state, keys::desktop::NOTHING_PLAYING)
     } else {
         playback.playing_track_title.clone().into()
     };

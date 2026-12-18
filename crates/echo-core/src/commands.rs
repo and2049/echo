@@ -6,6 +6,7 @@
 
 use crate::app::{AppMode, AppState};
 use crate::events::AppEvent;
+use crate::i18n::{Key, Locale, Message, keys};
 use crate::models::TrackListContext;
 
 /// Every `:` command, as `(usage, description)`.
@@ -13,57 +14,39 @@ use crate::models::TrackListContext;
 /// This is the single source for both Tab completion and the desktop's help overlay — adding a
 /// command here makes it complete *and* documented, so the two cannot drift apart. The name is
 /// the first whitespace-separated token of the usage string.
-pub const COMMANDS: &[(&str, &str)] = &[
-    ("q", "Quit"),
-    ("qa", "Quit"),
-    ("wq", "Quit"),
-    ("newfolder <name>", "Create a folder to organise playlists"),
-    ("delfolder", "Delete the selected folder"),
-    ("sort <mode>", "Sort the library, or the loaded track list"),
-    ("theme <name>", "Switch theme"),
-    (
-        "mode <auto|dark|light>",
-        "Dark or light appearance, or follow the system",
-    ),
-    ("search <query>", "Search Spotify and local tracks"),
-    ("queue", "Open the queue"),
-    ("clearqueue", "Clear the manually queued tracks"),
-    ("clearhistory", "Forget the local play history"),
-    ("vis", "Toggle the audio visualizer"),
-    ("visbins <5-32>", "Visualizer frequency bands"),
-    ("album", "Jump to the selected track's album"),
-    ("lang <en|zh|zh-CN>", "Switch language"),
-    ("newplaylist <name>", "Create a Spotify playlist"),
-    ("newlocalplaylist <name>", "Create a local playlist"),
-    (
-        "localpath <abs-path>",
-        "Set and scan the local music folder",
-    ),
-    ("rescanlocal", "Rescan the local music folder"),
-    ("spotifylogin", "Re-authenticate with Spotify"),
-    ("rename <name>", "Rename the selected playlist or folder"),
-    ("pixelate <n>", "Retro pixelation on cover art; 0 disables"),
-    ("backdrop <name>", "Immersive view backdrop (desktop)"),
-    (
-        "autoupdate [on|off]",
-        "Install new releases automatically (desktop)",
-    ),
-    (
-        "tray [on|off]",
-        "Close button hides echo to the tray (desktop)",
-    ),
-    ("seek <s|+s|-s>", "Seek to, or by, a number of seconds"),
-    ("sleep <30m|1h|off>", "Pause playback after a delay"),
-    ("mute", "Mute, or restore the previous volume"),
-    (
-        "open [url|uri]",
-        "Open a Spotify link, or read the clipboard",
-    ),
-    (
-        "relative <on|off|toggle>",
-        "Vim-style relative line numbers",
-    ),
-    ("range <short|medium|long>", "Top tracks/artists time range"),
+pub const COMMANDS: &[(&str, Key)] = &[
+    ("q", keys::commands::QUIT),
+    ("qa", keys::commands::QUIT),
+    ("wq", keys::commands::QUIT),
+    ("newfolder <name>", keys::commands::NEWFOLDER),
+    ("delfolder", keys::commands::DELFOLDER),
+    ("sort <mode>", keys::commands::SORT),
+    ("theme <name>", keys::commands::THEME),
+    ("mode <auto|dark|light>", keys::commands::MODE),
+    ("search <query>", keys::commands::SEARCH),
+    ("queue", keys::commands::QUEUE),
+    ("clearqueue", keys::commands::CLEARQUEUE),
+    ("clearhistory", keys::commands::CLEARHISTORY),
+    ("vis", keys::commands::VIS),
+    ("visbins <5-32>", keys::commands::VISBINS),
+    ("album", keys::commands::ALBUM),
+    ("lang <en|zh|zh-CN>", keys::commands::LANG),
+    ("newplaylist <name>", keys::commands::NEWPLAYLIST),
+    ("newlocalplaylist <name>", keys::commands::NEWLOCALPLAYLIST),
+    ("localpath <abs-path>", keys::commands::LOCALPATH),
+    ("rescanlocal", keys::commands::RESCANLOCAL),
+    ("spotifylogin", keys::commands::SPOTIFYLOGIN),
+    ("rename <name>", keys::commands::RENAME),
+    ("pixelate <n>", keys::commands::PIXELATE),
+    ("backdrop <name>", keys::commands::BACKDROP),
+    ("autoupdate [on|off]", keys::commands::AUTOUPDATE),
+    ("tray [on|off]", keys::commands::TRAY),
+    ("seek <s|+s|-s>", keys::commands::SEEK),
+    ("sleep <30m|1h|off>", keys::commands::SLEEP),
+    ("mute", keys::commands::MUTE),
+    ("open [url|uri]", keys::commands::OPEN),
+    ("relative <on|off|toggle>", keys::commands::RELATIVE),
+    ("range <short|medium|long>", keys::commands::RANGE),
 ];
 
 /// Just the command names, for completion matching.
@@ -93,7 +76,7 @@ fn generate_command_suggestions(state: &AppState) -> Vec<String> {
             ]
             .map(String::from)
             .to_vec(),
-            "lang" => ["en", "zh", "zh-CN"].map(String::from).to_vec(),
+            "lang" => Locale::CODES.map(String::from).to_vec(),
             "range" => ["short", "medium", "long"].map(String::from).to_vec(),
             "sleep" => ["15m", "30m", "45m", "1h", "90m", "off"]
                 .map(String::from)
@@ -236,8 +219,8 @@ fn parse_switch(arg: Option<&str>, current: bool) -> Option<bool> {
     }
 }
 
-fn set_status(state: &mut AppState, message: impl Into<String>) {
-    state.set_status(message, 3);
+fn set_status(state: &mut AppState, message: impl Into<Message>) {
+    state.set_status(state.t(message), 3);
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -290,14 +273,18 @@ fn open_spotify_target(state: &mut AppState, target: SpotifyTarget) -> Option<Ap
             album_id: None,
         }),
         SpotifyTarget::Album(album_id) => {
-            let context =
-                TrackListContext::album(album_id, "Spotify album".to_string(), String::new(), None);
+            let context = TrackListContext::album(
+                album_id,
+                state.t(keys::ui::SPOTIFY_ALBUM),
+                String::new(),
+                None,
+            );
             crate::intent::load_context(state, context)
         }
         SpotifyTarget::Playlist(playlist_id) => {
             let context = TrackListContext::playlist(
                 playlist_id,
-                "Spotify playlist".to_string(),
+                state.t(keys::ui::SPOTIFY_PLAYLIST),
                 String::new(),
                 String::new(),
                 None,
@@ -305,7 +292,8 @@ fn open_spotify_target(state: &mut AppState, target: SpotifyTarget) -> Option<Ap
             crate::intent::load_context(state, context)
         }
         SpotifyTarget::Artist(artist_id) => {
-            state.begin_artist_page_load(artist_id.clone(), "Spotify artist".to_string(), None);
+            let name = state.t(keys::ui::SPOTIFY_ARTIST);
+            state.begin_artist_page_load(artist_id.clone(), name, None);
             Some(AppEvent::LoadArtistPage {
                 artist_id,
                 artist_name: None,
@@ -313,6 +301,17 @@ fn open_spotify_target(state: &mut AppState, target: SpotifyTarget) -> Option<Ap
             })
         }
     }
+}
+
+fn set_language(state: &mut AppState, code: &str) -> bool {
+    let Some(locale) = Locale::parse(code) else {
+        state.set_status(state.t(keys::messages::unknown_language(code)), 4);
+        return false;
+    };
+    state.ui.library_config.language = locale.code().to_string();
+    state.compute_library_view();
+    state.set_status(state.t(keys::messages::language_set(locale.name())), 4);
+    true
 }
 
 fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
@@ -328,11 +327,11 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
             }
             "seek" => {
                 let Some(value) = args.next() else {
-                    set_status(state, "Usage: seek <seconds|+seconds|-seconds>");
+                    set_status(state, keys::messages::SEEK_USAGE);
                     return None;
                 };
                 let Ok(seconds) = value.parse::<i64>() else {
-                    set_status(state, "Seek position must be a number of seconds");
+                    set_status(state, keys::messages::SEEK_INVALID);
                     return None;
                 };
                 let target = if value.starts_with('+') || value.starts_with('-') {
@@ -344,7 +343,7 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                         .min(i64::from(state.playback.duration_ms)) as u32
                 };
                 if state.playback.playing_track_id.is_none() || state.playback.duration_ms == 0 {
-                    set_status(state, "Nothing is currently seekable");
+                    set_status(state, keys::messages::NOTHING_SEEKABLE);
                     return None;
                 }
                 return crate::intent::seek_to(state, target);
@@ -357,7 +356,7 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                     _ => None,
                 };
                 let Some(range) = parsed else {
-                    set_status(state, "Usage: range <short|medium|long>");
+                    set_status(state, keys::messages::RANGE_USAGE);
                     return None;
                 };
                 return crate::intent::set_top_items_range(state, range);
@@ -366,12 +365,12 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
             "sleep" => {
                 let arg = command_remainder(cmd, "sleep");
                 let Some(duration) = parse_sleep_arg(arg) else {
-                    set_status(state, "Usage: sleep <30m|1h|off>");
+                    set_status(state, keys::messages::SLEEP_USAGE);
                     return None;
                 };
                 match duration {
-                    Some(_) => set_status(state, format!("Sleep timer: {arg}")),
-                    None => set_status(state, "Sleep timer off"),
+                    Some(_) => set_status(state, keys::messages::sleep_timer_set(arg)),
+                    None => set_status(state, keys::messages::SLEEP_TIMER_OFF),
                 }
                 return Some(AppEvent::SetSleepTimer { duration });
             }
@@ -382,7 +381,7 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                         match crate::platform::read_clipboard() {
                             Ok(value) => value,
                             Err(error) => {
-                                set_status(state, format!("Unable to read clipboard: {error}"));
+                                set_status(state, keys::messages::clipboard_read_failed(error));
                                 return None;
                             }
                         }
@@ -391,10 +390,7 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                     }
                 };
                 let Some(target) = parse_spotify_target(&value) else {
-                    set_status(
-                        state,
-                        "Expected a Spotify track, album, artist, or playlist URL/URI",
-                    );
+                    set_status(state, keys::messages::OPEN_USAGE);
                     return None;
                 };
                 return open_spotify_target(state, target);
@@ -403,21 +399,18 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                 let current = state.ui.library_config.relative_line_numbers;
                 let arg = args.next().filter(|arg| *arg != "toggle");
                 let Some(enabled) = parse_switch(arg, current) else {
-                    set_status(state, "Usage: relative <on|off|toggle>");
+                    set_status(state, keys::messages::RELATIVE_USAGE);
                     return None;
                 };
                 state.ui.library_config.relative_line_numbers = enabled;
                 state.save_library_config();
                 set_status(
                     state,
-                    format!(
-                        "Relative line numbers {}",
-                        if state.ui.library_config.relative_line_numbers {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        }
-                    ),
+                    if state.ui.library_config.relative_line_numbers {
+                        keys::messages::RELATIVE_ON
+                    } else {
+                        keys::messages::RELATIVE_OFF
+                    },
                 );
             }
             "backdrop" => {
@@ -428,17 +421,17 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                     Some(mode) => {
                         state.ui.library_config.immersive_backdrop = mode;
                         state.save_library_config();
-                        set_status(state, format!("Backdrop: {}", mode.name()));
+                        set_status(state, keys::messages::backdrop_set(mode.name()));
                     }
-                    None => set_status(state, format!("Usage: backdrop <{names}>")),
+                    None => set_status(state, keys::messages::backdrop_usage(names)),
                 }
             }
             "mode" => match args.next().and_then(crate::config::ThemeMode::parse) {
                 Some(mode) => {
                     crate::intent::set_theme_mode(state, mode);
-                    set_status(state, format!("Mode: {}", mode.name()));
+                    set_status(state, keys::messages::mode_set(mode.name()));
                 }
-                None => set_status(state, "Usage: mode <auto|dark|light>".to_string()),
+                None => set_status(state, keys::messages::MODE_USAGE),
             },
             "newfolder" => {
                 let name = args.collect::<Vec<&str>>().join(" ");
@@ -470,7 +463,7 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                         "original" | "title" | "artist" | "album" | "duration" | "added"
                         | "addedby" | "reverse" => {
                             if state.ui.active_view != crate::app::ActiveView::TrackList {
-                                set_status(state, "Track sorting is available from a track list");
+                                set_status(state, keys::messages::SORT_NEEDS_TRACK_LIST);
                             } else {
                                 let sort = match mode {
                                     "title" => crate::app::TrackSort::Title,
@@ -483,19 +476,16 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                                 };
                                 if mode == "reverse" {
                                     state.reverse_tracks();
-                                    set_status(state, "Track order reversed");
+                                    set_status(state, keys::messages::TRACKS_REVERSED);
                                 } else {
                                     state.ui.track_sort_ascending = true;
                                     state.sort_tracks(sort);
-                                    set_status(state, format!("Tracks sorted by {mode}"));
+                                    set_status(state, keys::messages::tracks_sorted(mode));
                                 }
                             }
                             return None;
                         }
-                        _ => set_status(
-                            state,
-                            "Usage: sort <default|alpha|creator|original|title|artist|album|duration|added|addedby|reverse>",
-                        ),
+                        _ => set_status(state, keys::messages::SORT_USAGE),
                     }
                     state.save_library_config();
                     state.compute_library_view();
@@ -524,38 +514,32 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                         let shown =
                             state.ui.library_config.active_theme.as_deref() == Some(theme_name);
                         if shown {
-                            format!("Theme: {}", theme_name)
+                            keys::messages::theme_set(theme_name)
                         } else {
                             let scheme =
                                 crate::theme::scheme_of(theme_name, &state.ui.themes[theme_name]);
-                            format!("Theme: {} (used in {} mode)", theme_name, scheme.name())
+                            keys::messages::theme_set_for_mode(theme_name, scheme.name())
                         }
                     } else {
                         let mut theme_names: Vec<&String> = state.ui.themes.keys().collect();
                         theme_names.sort();
-                        format!(
-                            "Unknown theme '{}'. Available: {}",
+                        keys::messages::unknown_theme(
                             theme_name,
                             theme_names
                                 .iter()
                                 .map(|s| s.as_str())
                                 .collect::<Vec<_>>()
-                                .join(", ")
+                                .join(", "),
                         )
                     };
-                    state.set_status(message, 4);
+                    state.set_status(state.t(message), 4);
                 }
             }
             "lang" => {
-                if let Some(lang_code) = args.next() {
-                    let key = if lang_code == "en" || lang_code == "zh" || lang_code == "zh-CN" {
-                        state.ui.library_config.language = lang_code.to_string();
-                        state.save_library_config();
-                        "messages.language_set"
-                    } else {
-                        "messages.unknown_language"
-                    };
-                    state.set_status(state.t(key).replace("{}", lang_code), 4);
+                if let Some(code) = args.next()
+                    && set_language(state, code)
+                {
+                    state.save_library_config();
                 }
             }
             "pixelate" => {
@@ -563,7 +547,7 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                     if let Ok(pixels) = pixel_str.parse::<u32>() {
                         state.ui.library_config.cover_img_pixels = pixels;
                         state.save_library_config();
-                        set_status(state, format!("Pixelate effect set to {}", pixels));
+                        set_status(state, keys::messages::pixelate_set(pixels));
 
                         // Transfer current track image to previous to prevent blanking during re-fetch
                         state.playback.previous_track_image =
@@ -574,33 +558,33 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                             return Some(AppEvent::ReloadHeaderImage);
                         }
                     } else {
-                        set_status(state, "Invalid pixel value, must be a number");
+                        set_status(state, keys::messages::PIXELATE_INVALID);
                     }
                 } else {
                     let pixels = state.ui.library_config.cover_img_pixels;
-                    set_status(state, format!("Current pixelate value: {pixels}"));
+                    set_status(state, keys::messages::pixelate_current(pixels));
                 }
             }
             "autoupdate" => {
                 let Some(enabled) = parse_switch(args.next(), state.ui.library_config.auto_update)
                 else {
-                    set_status(state, state.t("desktop.settings.updates.auto_usage"));
+                    set_status(state, keys::desktop::settings::updates::AUTO_USAGE);
                     return None;
                 };
                 state.ui.library_config.auto_update = enabled;
                 state.save_library_config();
                 let key = if state.ui.library_config.auto_update {
-                    "desktop.settings.updates.auto_on"
+                    keys::desktop::settings::updates::AUTO_ON
                 } else {
-                    "desktop.settings.updates.auto_off"
+                    keys::desktop::settings::updates::AUTO_OFF
                 };
-                set_status(state, state.t(key));
+                set_status(state, key);
             }
             "tray" => {
                 let Some(enabled) =
                     parse_switch(args.next(), state.ui.library_config.close_to_tray)
                 else {
-                    set_status(state, "Usage: tray [on|off]");
+                    set_status(state, keys::messages::TRAY_USAGE);
                     return None;
                 };
                 state.ui.library_config.close_to_tray = enabled;
@@ -608,9 +592,9 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                 set_status(
                     state,
                     if state.ui.library_config.close_to_tray {
-                        "Close to tray on"
+                        keys::messages::TRAY_ON
                     } else {
-                        "Close to tray off"
+                        keys::messages::TRAY_OFF
                     },
                 );
             }
@@ -619,7 +603,7 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                 if let Some(event) = crate::intent::global_search(state, &query) {
                     return Some(event);
                 }
-                set_status(state, "Usage: search <query>");
+                set_status(state, keys::messages::SEARCH_USAGE);
             }
             "album" => {
                 if let Some(album_id) =
@@ -627,21 +611,27 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                 {
                     let context = TrackListContext::album(
                         album_id.clone(),
-                        "Album".to_string(),
+                        state.t(keys::ui::ALBUM),
                         String::new(),
                         None,
                     );
                     return crate::intent::load_context(state, context);
                 } else {
-                    set_status(state, "No album available for this track");
+                    set_status(state, keys::messages::NO_ALBUM_FOR_TRACK);
                 }
             }
             "newplaylist" | "newlocalplaylist" => {
                 let name = args.collect::<Vec<&str>>().join(" ");
                 if !name.is_empty() {
                     let local = cmd_name == "newlocalplaylist";
-                    let kind = if local { "local playlist" } else { "playlist" };
-                    set_status(state, format!("Creating {kind} '{name}'..."));
+                    set_status(
+                        state,
+                        if local {
+                            keys::messages::creating_local_playlist(&name)
+                        } else {
+                            keys::messages::creating_playlist(&name)
+                        },
+                    );
                     return Some(if local {
                         AppEvent::CreateLocalPlaylist(name)
                     } else {
@@ -652,21 +642,18 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
             "localpath" => {
                 let path_text = unquote_path(command_remainder(cmd, "localpath"));
                 if path_text.is_empty() {
-                    set_status(state, "Usage: localpath <absolute-folder-path>");
+                    set_status(state, keys::messages::LOCALPATH_USAGE);
                 } else {
                     let path = expand_home(path_text);
                     if !path.is_absolute() {
-                        set_status(state, "Local path must be absolute");
+                        set_status(state, keys::messages::LOCALPATH_NOT_ABSOLUTE);
                     } else if !path.is_dir() {
-                        set_status(state, "Local path must be an existing directory");
+                        set_status(state, keys::messages::LOCALPATH_NOT_DIRECTORY);
                     } else {
                         state.ui.library_config.local_music_dir = Some(path.clone());
                         state.save_library_config();
                         state.compute_library_view();
-                        set_status(
-                            state,
-                            format!("Scanning local music in {}...", path.display()),
-                        );
+                        set_status(state, keys::messages::scanning_local_music(path.display()));
                         return Some(AppEvent::ScanLocalLibrary(path));
                     }
                 }
@@ -675,11 +662,11 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                 if let Some(path) = state.ui.library_config.local_music_dir.clone() {
                     set_status(
                         state,
-                        format!("Rescanning local music in {}...", path.display()),
+                        keys::messages::rescanning_local_music(path.display()),
                     );
                     return Some(AppEvent::RescanLocalLibrary);
                 } else {
-                    set_status(state, "No local music path configured");
+                    set_status(state, keys::messages::NO_LOCAL_MUSIC_PATH);
                 }
             }
             "rename" => {
@@ -715,10 +702,10 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                             }
                             state.save_library_config();
                             state.compute_library_view();
-                            set_status(state, format!("Renamed folder to '{}'", name));
+                            set_status(state, keys::messages::folder_renamed(&name));
                         }
                         crate::models::LibraryNode::SpotifyFolder { .. } => {
-                            set_status(state, "Spotify folders are renamed in Spotify");
+                            set_status(state, keys::messages::SPOTIFY_FOLDER_RENAME);
                         }
                     }
                 }
@@ -742,9 +729,9 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                 set_status(
                     state,
                     if next_val {
-                        "Visualizer: on"
+                        keys::messages::VISUALIZER_ON
                     } else {
-                        "Visualizer: off"
+                        keys::messages::VISUALIZER_OFF
                     },
                 );
             }
@@ -755,15 +742,15 @@ fn execute(state: &mut AppState, cmd: &str) -> Option<AppEvent> {
                             state.ui.vis_bins = bins;
                             state.ui.library_config.vis_bins = bins;
                             state.save_library_config();
-                            format!("Visualizer bins set to {}", bins)
+                            keys::messages::visbins_set(bins)
                         } else {
-                            "Bins must be between 5 and 32".to_string()
+                            keys::messages::VISBINS_RANGE.into()
                         }
                     } else {
-                        "Invalid number".to_string()
+                        keys::messages::INVALID_NUMBER.into()
                     }
                 } else {
-                    format!("Current visbins: {}", state.ui.vis_bins)
+                    keys::messages::visbins_current(state.ui.vis_bins)
                 };
                 set_status(state, message);
             }
@@ -975,8 +962,44 @@ mod tests {
             );
         }
         for (usage, description) in COMMANDS {
-            assert!(!description.is_empty(), "{usage} has no description");
+            for locale in Locale::ALL {
+                assert!(
+                    !crate::i18n::t(*description, locale.code()).is_empty(),
+                    "{usage} has no {} description",
+                    locale.name()
+                );
+            }
         }
+    }
+
+    #[test]
+    fn lang_normalizes_known_codes_and_reports_unknown_ones() {
+        let mut state = AppState::new();
+        assert!(set_language(&mut state, "zh"));
+        assert_eq!(state.ui.library_config.language, "zh-CN");
+        assert_eq!(
+            state.ui.status_message,
+            Some(crate::i18n::t(
+                keys::messages::language_set(Locale::ChineseSimplified.name()),
+                "zh-CN"
+            ))
+        );
+        assert!(state.data.library_view.iter().any(|node| matches!(
+            node,
+            crate::models::LibraryNode::Playlist { playlist, .. }
+                if playlist.name == crate::i18n::t(keys::library::LIKED_SONGS, "zh-CN")
+        )));
+        assert!(!set_language(&mut state, "fr"));
+        assert_eq!(state.ui.library_config.language, "zh-CN");
+        assert_eq!(
+            state.ui.status_message,
+            Some(crate::i18n::t(
+                keys::messages::unknown_language("fr"),
+                "zh-CN"
+            ))
+        );
+        assert!(set_language(&mut state, "en"));
+        assert_eq!(state.ui.library_config.language, "en");
     }
 
     #[test]

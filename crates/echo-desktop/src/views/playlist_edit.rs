@@ -77,7 +77,7 @@ pub fn playlist_edit_modal(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyEleme
             )
             .child(
                 div()
-                    .id(key)
+                    .id(("playlist-field", input.entity_id()))
                     .px_3()
                     .py_2()
                     .min_h(px(if focus == PlaylistEditFocus::Description {
@@ -111,7 +111,7 @@ pub fn playlist_edit_modal(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyEleme
                     .child(input.clone()),
             )
     };
-    let button = |id: &'static str, key| {
+    let button = |id: &'static str, key: Key| {
         div()
             .id(id)
             .px_3()
@@ -142,40 +142,43 @@ pub fn playlist_edit_modal(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyEleme
                     .child(tr(
                         &app.state,
                         if draft.id.starts_with("local-playlist:") {
-                            "desktop.menu.rename"
+                            keys::desktop::menu::RENAME
                         } else {
-                            "desktop.edit_details"
+                            keys::desktop::EDIT_DETAILS
                         },
                     )),
             )
             .child(field(
                 PlaylistEditFocus::Name,
-                "desktop.name",
+                keys::desktop::NAME,
                 &app.playlist_fields.name,
             ))
             .when(!draft.id.starts_with("local-playlist:"), |el| {
                 el.child(field(
                     PlaylistEditFocus::Description,
-                    "desktop.description",
+                    keys::desktop::DESCRIPTION,
                     &app.playlist_fields.description,
                 ))
                 .child(
                     div().flex().gap_2().children(
-                        [(true, "desktop.public"), (false, "desktop.private")]
-                            .into_iter()
-                            .map(|(public, key)| {
-                                button(key, key)
-                                    .rounded_full()
-                                    .when(draft.public == public, |el| {
-                                        el.bg(c.palette.menu_selected).text_color(c.accent)
-                                    })
-                                    .on_click(cx.listener(move |this: &mut EchoApp, _, _, cx| {
-                                        if let Some(d) = this.state.ui.playlist_edit.as_mut() {
-                                            d.public = public;
-                                        }
-                                        cx.notify();
-                                    }))
-                            }),
+                        [
+                            (true, "playlist-public", keys::desktop::PUBLIC),
+                            (false, "playlist-private", keys::desktop::PRIVATE),
+                        ]
+                        .into_iter()
+                        .map(|(public, id, key)| {
+                            button(id, key)
+                                .rounded_full()
+                                .when(draft.public == public, |el| {
+                                    el.bg(c.palette.menu_selected).text_color(c.accent)
+                                })
+                                .on_click(cx.listener(move |this: &mut EchoApp, _, _, cx| {
+                                    if let Some(d) = this.state.ui.playlist_edit.as_mut() {
+                                        d.public = public;
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
                     ),
                 )
             })
@@ -185,7 +188,7 @@ pub fn playlist_edit_modal(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyEleme
                     .justify_end()
                     .gap_2()
                     .child(
-                        button("edit-cancel", "desktop.cancel").on_click(cx.listener(
+                        button("edit-cancel", keys::desktop::CANCEL).on_click(cx.listener(
                             |this: &mut EchoApp, _, _, cx| {
                                 intent::cancel_playlist_edit(&mut this.state);
                                 cx.notify();
@@ -193,7 +196,7 @@ pub fn playlist_edit_modal(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyEleme
                         )),
                     )
                     .child(
-                        button("edit-save", "desktop.save")
+                        button("edit-save", keys::desktop::SAVE)
                             .text_color(if draft.name.trim().is_empty() {
                                 c.muted
                             } else {
@@ -233,17 +236,17 @@ pub fn playlist_page_menu(app: &EchoApp, cx: &mut Context<EchoApp>) -> AnyElemen
                         .enumerate()
                         .map(|(index, action)| {
                             let key = match action {
-                                PlaylistPageAction::Edit => "desktop.edit_details",
-                                PlaylistPageAction::Rename => "desktop.menu.rename",
-                                PlaylistPageAction::Queue => "desktop.add_to_queue",
-                                PlaylistPageAction::Refresh => "desktop.menu.refresh",
-                                PlaylistPageAction::CopyLink => "desktop.copy_link",
-                                PlaylistPageAction::Delete => "desktop.menu.delete_playlist",
+                                PlaylistPageAction::Edit => keys::desktop::EDIT_DETAILS,
+                                PlaylistPageAction::Rename => keys::desktop::menu::RENAME,
+                                PlaylistPageAction::Queue => keys::desktop::ADD_TO_QUEUE,
+                                PlaylistPageAction::Refresh => keys::desktop::menu::REFRESH,
+                                PlaylistPageAction::CopyLink => keys::desktop::COPY_LINK,
+                                PlaylistPageAction::Delete => keys::desktop::menu::DELETE_PLAYLIST,
                                 PlaylistPageAction::ToggleSaved => {
                                     if intent::page_context_saved(&app.state) {
-                                        "desktop.remove_from_library"
+                                        keys::desktop::REMOVE_FROM_LIBRARY
                                     } else {
-                                        "desktop.save_to_library"
+                                        keys::desktop::SAVE_TO_LIBRARY
                                     }
                                 }
                             };

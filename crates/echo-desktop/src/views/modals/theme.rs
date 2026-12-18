@@ -59,7 +59,7 @@ pub fn theme_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEle
                             .text_base()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(colors.fg)
-                            .child(tr(&app.state, "desktop.theme")),
+                            .child(tr(&app.state, keys::desktop::THEME)),
                     )
                     .child(mode_control),
             )
@@ -69,7 +69,7 @@ pub fn theme_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEle
                     .py_4()
                     .text_sm()
                     .text_color(colors.muted)
-                    .child(tr(&app.state, "desktop.no_themes"))
+                    .child(tr(&app.state, keys::desktop::NO_THEMES))
                     .into_any_element()
             } else {
                 div()
@@ -117,6 +117,15 @@ fn theme_swatches(
         .collect()
 }
 
+pub(crate) fn theme_mode_key(mode: echo_core::config::ThemeMode) -> Key {
+    use echo_core::config::ThemeMode;
+    match mode {
+        ThemeMode::Auto => keys::desktop::theme_mode::AUTO,
+        ThemeMode::Dark => keys::desktop::theme_mode::DARK,
+        ThemeMode::Light => keys::desktop::theme_mode::LIGHT,
+    }
+}
+
 /// One joined bar, the same control as the Mode row in Settings.
 fn theme_mode_control(
     app: &EchoApp,
@@ -124,8 +133,7 @@ fn theme_mode_control(
     cx: &mut Context<EchoApp>,
 ) -> Div {
     use echo_core::config::ThemeMode;
-    let mode_label =
-        |mode: ThemeMode| tr(&app.state, &format!("desktop.theme_mode.{}", mode.name()));
+    let mode_label = |mode: ThemeMode| tr(&app.state, theme_mode_key(mode));
 
     let segments = ThemeMode::ALL.into_iter().map(|option| {
         let id = format!("theme-mode-{}", option.name()).into();
@@ -145,8 +153,15 @@ fn theme_scheme_tabs(
 ) -> Option<Div> {
     use echo_core::config::{Scheme, ThemeMode};
     let c = app.colors();
-    let scheme_label =
-        |scheme: Scheme| tr(&app.state, &format!("desktop.theme_mode.{}", scheme.name()));
+    let scheme_label = |scheme: Scheme| {
+        tr(
+            &app.state,
+            match scheme {
+                Scheme::Dark => keys::desktop::theme_mode::DARK,
+                Scheme::Light => keys::desktop::theme_mode::LIGHT,
+            },
+        )
+    };
 
     (mode == ThemeMode::Auto).then(|| {
         div()

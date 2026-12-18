@@ -47,14 +47,13 @@ pub fn handle_local_library_loaded(
     state.data.local_library = library;
     state.compute_library_view();
     state.set_status(
-        format!(
-            "Local scan: {} files, {} added, {} updated, {} removed, {} skipped.",
+        state.t(crate::i18n::keys::messages::local_scan_finished(
             report.files_found,
             report.tracks_added,
             report.tracks_updated,
             report.tracks_removed,
-            report.skipped
-        ),
+            report.skipped,
+        )),
         5,
     );
     if state

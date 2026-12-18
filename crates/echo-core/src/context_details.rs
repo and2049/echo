@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 
-use crate::models::{Track, TrackListContext, TrackListContextKind};
+use crate::i18n::{Key, Message, keys::desktop::context};
+use crate::models::{BuiltInList, Track, TrackListContext, TrackListContextKind};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContextDetails {
@@ -16,22 +17,24 @@ pub struct ContextDetails {
 }
 
 impl ContextDetails {
-    pub fn label_key(&self, context: &TrackListContext) -> &'static str {
+    pub fn label_key(&self, context: &TrackListContext) -> Key {
         if context.is_album() {
             return match self.album_type.as_deref() {
-                Some("single") => "desktop.context.single",
-                Some("compilation") => "desktop.context.compilation",
-                _ => "desktop.context.album",
+                Some("single") => context::SINGLE,
+                Some("compilation") => context::COMPILATION,
+                _ => context::ALBUM,
             };
         }
-        if context.id == "LIKED_SONGS" || context.kind != TrackListContextKind::Playlist {
-            return "desktop.context.playlist";
+        if context.id == BuiltInList::LikedSongs.id()
+            || context.kind != TrackListContextKind::Playlist
+        {
+            return context::PLAYLIST;
         }
         match (self.collaborative, self.public) {
-            (true, _) => "desktop.context.collaborative",
-            (_, Some(true)) => "desktop.context.public",
-            (_, Some(false)) => "desktop.context.private",
-            _ => "desktop.context.playlist",
+            (true, _) => context::COLLABORATIVE,
+            (_, Some(true)) => context::PUBLIC,
+            (_, Some(false)) => context::PRIVATE,
+            _ => context::PLAYLIST,
         }
     }
 }
@@ -61,7 +64,7 @@ pub fn header_summary(
     context: &TrackListContext,
     details: &ContextDetails,
     tracks: &[Track],
-    tr: &impl Fn(&str) -> String,
+    tr: &impl Fn(Message) -> String,
 ) -> String {
     let owner = if details.owner.is_empty() {
         &context.subtitle
@@ -77,20 +80,19 @@ pub fn header_summary(
             segments.push(year.clone());
         }
     } else if !details.collaborators.is_empty() {
-        segments.push(tr("desktop.context.with").replace(
-            "{names}",
-            &join_names(&details.collaborators, &tr("desktop.context.and")),
-        ));
+        segments.push(tr(context::with(join_names(
+            &details.collaborators,
+            &tr(context::AND.into()),
+        ))));
     }
     let count = details
         .track_count
         .map(|n| n as usize)
         .unwrap_or(tracks.len());
-    segments.push(
-        tr("desktop.context.songs")
-            .replace("{n}", &count.to_string())
-            .replace("{total}", &format_duration_with(total_duration(tracks), tr)),
-    );
+    segments.push(tr(context::songs(
+        count,
+        format_duration_with(total_duration(tracks), tr),
+    )));
     segments.join(" • ")
 }
 
@@ -102,58 +104,46 @@ pub fn join_names(names: &[String], conjunction: &str) -> String {
     }
 }
 
-pub fn format_duration_with(duration_ms: u64, tr: &impl Fn(&str) -> String) -> String {
+pub fn format_duration_with(duration_ms: u64, tr: &impl Fn(Message) -> String) -> String {
     let seconds = duration_ms / 1000;
-    let (key, first, second) = if seconds >= 3600 {
-        (
-            "desktop.context.hours_minutes",
-            seconds / 3600,
-            seconds / 60 % 60,
-        )
+    tr(if seconds >= 3600 {
+        context::hours_minutes(seconds / 3600, seconds / 60 % 60)
     } else {
-        (
-            "desktop.context.minutes_seconds",
-            seconds / 60,
-            seconds % 60,
-        )
-    };
-    tr(key)
-        .replace("{a}", &first.to_string())
-        .replace("{b}", &second.to_string())
+        context::minutes_seconds(seconds / 60, seconds % 60)
+    })
 }
 
 pub fn format_added_at_with(
     now: DateTime<Utc>,
     added_at: &str,
-    tr: &impl Fn(&str) -> String,
+    tr: &impl Fn(Message) -> String,
 ) -> String {
     let Ok(date) = DateTime::parse_from_rfc3339(added_at) else {
-        return tr("desktop.context.unknown_date");
+        return tr(context::UNKNOWN_DATE.into());
     };
     let seconds = (now - date.with_timezone(&Utc)).num_seconds().max(0);
-    let (unit, count) = match seconds {
-        0..60 => ("seconds", seconds),
-        60..3600 => ("minutes", seconds / 60),
-        3600..86400 => ("hours", seconds / 3600),
-        86400..604800 => ("days", seconds / 86400),
-        604800..2419200 => ("weeks", seconds / 604800),
-        _ => return date.format(&tr("desktop.context.date_format")).to_string(),
+    let (ago, unit): (fn(usize) -> Message, i64) = match seconds {
+        0..60 => (context::seconds_ago, 1),
+        60..3600 => (context::minutes_ago, 60),
+        3600..86400 => (context::hours_ago, 3600),
+        86400..604800 => (context::days_ago, 86400),
+        604800..2419200 => (context::weeks_ago, 604800),
+        _ => return date.format(&tr(context::DATE_FORMAT.into())).to_string(),
     };
-    let singular = if count == 1 { "_one" } else { "" };
-    tr(&format!("desktop.context.{unit}{singular}_ago")).replace("{n}", &count.to_string())
+    tr(ago((seconds / unit) as usize))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn en(key: &str) -> String {
-        crate::i18n::t(key, "en")
+    fn en(message: Message) -> String {
+        crate::i18n::t(message, "en")
     }
 
     #[test]
     fn header_summary_uses_reported_count_and_kind_specific_credits() {
-        let tr = |key: &str| crate::i18n::t(key, "en");
+        let tr = en;
         let mut context = TrackListContext::playlist(
             "p".into(),
             "P".into(),
@@ -179,6 +169,8 @@ mod tests {
         );
         details.track_count = None;
         assert!(header_summary(&context, &details, &[], &tr).ends_with("0 songs, 0 min 0 sec"));
+        details.track_count = Some(1);
+        assert!(header_summary(&context, &details, &[], &tr).ends_with(" • 1 song, 0 min 0 sec"));
     }
 
     #[test]
@@ -206,9 +198,13 @@ mod tests {
             (0, "0 seconds ago"),
             (1, "1 second ago"),
             (31, "31 seconds ago"),
+            (60, "1 minute ago"),
             (300, "5 minutes ago"),
+            (3600, "1 hour ago"),
             (10800, "3 hours ago"),
+            (86400, "1 day ago"),
             (172800, "2 days ago"),
+            (604800, "1 week ago"),
             (1209600, "2 weeks ago"),
             (2419200, "Jan 4, 2026"),
         ] {
@@ -233,22 +229,24 @@ mod tests {
         let mut context =
             TrackListContext::playlist("p".into(), "p".into(), "o".into(), "o".into(), None);
         let mut details = ContextDetails::default();
-        assert_eq!(details.label_key(&context), "desktop.context.playlist");
+        assert_eq!(details.label_key(&context), context::PLAYLIST);
         details.public = Some(false);
-        assert_eq!(details.label_key(&context), "desktop.context.private");
+        assert_eq!(details.label_key(&context), context::PRIVATE);
         details.public = Some(true);
-        assert_eq!(details.label_key(&context), "desktop.context.public");
+        assert_eq!(details.label_key(&context), context::PUBLIC);
         details.collaborative = true;
-        assert_eq!(details.label_key(&context), "desktop.context.collaborative");
-        context.id = "LIKED_SONGS".into();
-        assert_eq!(details.label_key(&context), "desktop.context.playlist");
+        assert_eq!(details.label_key(&context), context::COLLABORATIVE);
+        context.id = BuiltInList::LikedSongs.id().into();
+        assert_eq!(details.label_key(&context), context::PLAYLIST);
         context.kind = TrackListContextKind::Album;
-        for kind in ["album", "single", "compilation"] {
+        for (kind, key) in [
+            ("album", context::ALBUM),
+            ("single", context::SINGLE),
+            ("compilation", context::COMPILATION),
+            ("ep", context::ALBUM),
+        ] {
             details.album_type = Some(kind.into());
-            assert_eq!(
-                details.label_key(&context),
-                format!("desktop.context.{kind}")
-            );
+            assert_eq!(details.label_key(&context), key);
         }
     }
 

@@ -47,7 +47,7 @@ impl EchoApp {
         self.update_state = match outcome {
             Ok(Ok(value)) => state(value),
             Ok(Err(error)) => UpdateState::from_error(error),
-            Err(_) => UpdateState::Failed(self.state.t("desktop.settings.updates.failed")),
+            Err(_) => UpdateState::Failed(self.state.t(keys::desktop::settings::updates::FAILED)),
         };
         self.finish_update_operation();
         cx.notify();
@@ -123,7 +123,9 @@ impl EchoApp {
                     } else {
                         cx.global_mut::<Shell>().instance_task = listener;
                         app.restarting = false;
-                        let message = app.state.t("desktop.settings.updates.restart_failed");
+                        let message = app
+                            .state
+                            .t(keys::desktop::settings::updates::RESTART_FAILED);
                         app.state.set_status(message, 5);
                         cx.notify();
                     }

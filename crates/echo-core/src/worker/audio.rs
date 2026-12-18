@@ -4,7 +4,8 @@ use librespot_core::cache::Cache;
 use librespot_core::config::SessionConfig;
 use librespot_core::session::Session;
 
-use crate::events::WorkerEvent;
+use crate::events::{RequestFailure, WorkerEvent};
+use crate::i18n::keys;
 use crate::worker::volume::{VOLUME_DB_RANGE, volume_to_mixer};
 use librespot_playback::audio_backend::{Sink, SinkError, SinkResult};
 use librespot_playback::config::{Bitrate, PlayerConfig, VolumeCtrl};
@@ -446,10 +447,10 @@ pub async fn spawn_librespot_daemon(
                     log_daemon("interactive login already used and still failing; not retrying");
                     let _ = err_tx
                         .send(WorkerEvent::ApiRequestFailed {
-                            label: "playback".to_string(),
-                            message: format!(
-                                "Spotify rejected the playback device login. ({err_msg})"
-                            ),
+                            label: keys::operations::PLAYBACK.into(),
+                            message: RequestFailure::Localized(keys::errors::login_rejected(
+                                err_msg,
+                            )),
                         })
                         .await;
                     break;
@@ -468,10 +469,11 @@ pub async fn spawn_librespot_daemon(
                     log_daemon("giving up; no Connect device for this session");
                     let _ = err_tx
                         .send(WorkerEvent::ApiRequestFailed {
-                            label: "playback".to_string(),
-                            message: format!(
-                                "Playback device failed to start after {DAEMON_MAX_ATTEMPTS} attempts. Restart echo to retry. ({err_msg})"
-                            ),
+                            label: keys::operations::PLAYBACK.into(),
+                            message: RequestFailure::Localized(keys::errors::device_start(
+                                DAEMON_MAX_ATTEMPTS,
+                                err_msg,
+                            )),
                         })
                         .await;
                     break;

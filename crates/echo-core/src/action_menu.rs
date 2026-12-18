@@ -4,6 +4,7 @@
 
 use crate::app::AppState;
 use crate::events::AppEvent;
+use crate::i18n::keys;
 use crate::models::{
     ActionMenuAction, ActionMenuContext, Playlist, Track, TrackListContext, TrackSource,
 };
@@ -84,15 +85,15 @@ pub fn run(
                 "https://open.spotify.com/track/{}",
                 ctx.track_id
             )) {
-                Ok(()) => state.set_status("Spotify link copied", 3),
-                Err(error) => state.set_status(format!("Copy failed: {error}"), 3),
+                Ok(()) => state.set_status(state.t(keys::desktop::LINK_COPIED), 3),
+                Err(error) => state.set_status(state.t(keys::messages::copy_failed(error)), 3),
             }
         }
         ActionMenuAction::CopyPath => {
             if let Some(path) = ctx.local_path {
                 match crate::platform::copy_to_clipboard(&path.to_string_lossy()) {
-                    Ok(()) => state.set_status("File path copied", 3),
-                    Err(error) => state.set_status(format!("Copy failed: {error}"), 3),
+                    Ok(()) => state.set_status(state.t(keys::messages::PATH_COPIED), 3),
+                    Err(error) => state.set_status(state.t(keys::messages::copy_failed(error)), 3),
                 }
             }
         }
@@ -100,7 +101,7 @@ pub fn run(
             if let Some(path) = ctx.local_path
                 && let Err(error) = crate::platform::reveal_file(&path)
             {
-                state.set_status(format!("Unable to open file manager: {error}"), 3);
+                state.set_status(state.t(keys::messages::open_file_manager_failed(error)), 3);
             }
         }
     }
@@ -110,16 +111,16 @@ pub fn run(
 /// Display label for one menu entry, in the configured language and reflecting current
 /// liked/saved state.
 pub fn label(state: &AppState, ctx: &ActionMenuContext, action: ActionMenuAction) -> String {
-    match action {
-        ActionMenuAction::GoToAlbum => state.t("actions.go_to_album"),
-        ActionMenuAction::GoToArtist => state.t("actions.go_to_artist"),
-        ActionMenuAction::AddToPlaylist => state.t("actions.add_to_playlist"),
-        ActionMenuAction::AddToQueue => state.t("actions.add_to_queue"),
+    state.t(match action {
+        ActionMenuAction::GoToAlbum => keys::actions::GO_TO_ALBUM,
+        ActionMenuAction::GoToArtist => keys::actions::GO_TO_ARTIST,
+        ActionMenuAction::AddToPlaylist => keys::actions::ADD_TO_PLAYLIST,
+        ActionMenuAction::AddToQueue => keys::actions::ADD_TO_QUEUE,
         ActionMenuAction::ToggleLike => {
             if state.data.liked_tracks.contains(&ctx.track_id) {
-                state.t("actions.unlike_track")
+                keys::actions::UNLIKE_TRACK
             } else {
-                state.t("actions.like_track")
+                keys::actions::LIKE_TRACK
             }
         }
         ActionMenuAction::ToggleSavedAlbum => {
@@ -128,16 +129,15 @@ pub fn label(state: &AppState, ctx: &ActionMenuContext, action: ActionMenuAction
                 .as_ref()
                 .is_some_and(|id| state.data.saved_albums.iter().any(|album| &album.id == id));
             if saved {
-                "Remove album from library"
+                keys::actions::REMOVE_ALBUM
             } else {
-                "Save album to library"
+                keys::actions::SAVE_ALBUM
             }
-            .to_string()
         }
-        ActionMenuAction::CopyLink => "Copy Spotify link".to_string(),
-        ActionMenuAction::CopyPath => "Copy file path".to_string(),
-        ActionMenuAction::OpenFolder => "Show in file manager".to_string(),
-    }
+        ActionMenuAction::CopyLink => keys::actions::COPY_LINK,
+        ActionMenuAction::CopyPath => keys::actions::COPY_PATH,
+        ActionMenuAction::OpenFolder => keys::actions::OPEN_FOLDER,
+    })
 }
 
 /// Playlists the user can add tracks to: their own Spotify playlists plus local playlists.
@@ -283,7 +283,7 @@ pub fn commit_filtered_playlist_add(state: &mut AppState, index: usize) -> Optio
         let name = if tracks.len() == 1 {
             tracks[0].name.clone()
         } else {
-            state.t("desktop.new_playlist")
+            state.t(keys::desktop::NEW_PLAYLIST)
         };
         cancel_playlist_add(state);
         return Some(AppEvent::CreatePlaylistWithTracks { name, tracks });

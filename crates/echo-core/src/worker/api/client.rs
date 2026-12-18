@@ -162,7 +162,7 @@ impl EchoSpotifyClient {
             duration_ms: total_duration(tracks),
             ..Default::default()
         };
-        if context.id == "LIKED_SONGS" {
+        if context.id == crate::models::BuiltInList::LikedSongs.id() {
             details.track_count = crate::liked_songs::LikedSongs::inspect(|liked| liked.count());
             return Ok(details);
         }
@@ -744,10 +744,11 @@ impl EchoSpotifyClient {
                 "fetch gate=persistent_cooldown key={key:?} persistent_key={persistent_key} remaining={}",
                 format_retry_after(remaining)
             ));
-            anyhow::bail!(
-                "rate limited. Try again in {}.",
-                format_retry_after(remaining)
-            );
+            return Err(super::rate_limit::SpotifyRateLimitError {
+                retry_after: Some(remaining),
+                body: String::new(),
+            }
+            .into());
         }
 
         match self.cache.lock().await.begin(key.clone()) {
@@ -761,10 +762,11 @@ impl EchoSpotifyClient {
                     "fetch gate=memory_cooldown key={key:?} remaining={}",
                     format_retry_after(remaining)
                 ));
-                anyhow::bail!(
-                    "rate limited. Try again in {}.",
-                    format_retry_after(remaining)
-                )
+                Err(super::rate_limit::SpotifyRateLimitError {
+                    retry_after: Some(remaining),
+                    body: String::new(),
+                }
+                .into())
             }
         }
     }

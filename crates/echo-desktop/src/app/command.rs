@@ -181,9 +181,13 @@ impl EchoApp {
         });
         let suggestions = self.state.ui.command_suggestions.clone();
         let selected_suggestion = self.state.ui.command_suggestion_index;
-        let match_hint: Option<SharedString> = (!is_command
-            && !self.state.ui.search_query.is_empty())
-        .then(|| format!("{} matches", self.state.ui.search_matches.len()).into());
+        let match_hint: Option<SharedString> =
+            (!is_command && !self.state.ui.search_query.is_empty()).then(|| {
+                views::tr(
+                    &self.state,
+                    keys::desktop::search_matches(self.state.ui.search_matches.len()),
+                )
+            });
 
         div()
             .id("command-bar")

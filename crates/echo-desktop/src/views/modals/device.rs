@@ -24,14 +24,14 @@ pub fn device_modal(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoEl
                     .pb_2()
                     .text_sm()
                     .text_color(c.muted)
-                    .child(tr(&app.state, "desktop.devices_title")),
+                    .child(tr(&app.state, keys::desktop::DEVICES_TITLE)),
             )
             .child(if devices.is_empty() {
                 div()
                     .py_4()
                     .text_sm()
                     .text_color(c.muted)
-                    .child(tr(&app.state, "desktop.devices_none"))
+                    .child(tr(&app.state, keys::desktop::DEVICES_NONE))
                     .into_any_element()
             } else {
                 div()

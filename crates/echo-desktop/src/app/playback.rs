@@ -60,7 +60,7 @@ impl EchoApp {
         if let Some(event) = echo_core::intent::queue_selected_track(&self.state) {
             self.dispatch(event);
             self.state
-                .set_status(self.state.t("desktop.added_to_queue"), 3);
+                .set_status(self.state.t(keys::desktop::ADDED_TO_QUEUE), 3);
         }
         cx.notify();
     }

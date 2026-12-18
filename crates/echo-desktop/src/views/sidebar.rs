@@ -4,12 +4,6 @@ pub(crate) const SIDEBAR_WIDTH: f32 = 240.0;
 
 const THUMB_EDGE: f32 = 26.0;
 
-/// True for the sidebar rows drag-and-drop must not move (their position is fixed, mirroring
-/// `echo_core::intent`'s own check).
-fn is_fixed_library_row(id: &str) -> bool {
-    id == "LIKED_SONGS" || id == "local-library"
-}
-
 pub fn sidebar(app: &mut EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement {
     let tab = app.state.ui.active_library_tab;
     let count = match tab {
@@ -121,7 +115,7 @@ fn home_link(app: &EchoApp, cx: &mut Context<EchoApp>) -> impl IntoElement + use
                 .size(px(18.0))
                 .text_color(c.muted),
         )
-        .child(tr(&app.state, "desktop.home"))
+        .child(tr(&app.state, keys::desktop::HOME))
 }
 
 fn library_tabs(app: &EchoApp, cx: &mut Context<EchoApp>) -> Div {
@@ -150,9 +144,9 @@ fn library_tabs(app: &EchoApp, cx: &mut Context<EchoApp>) -> Div {
 
     div().flex().flex_row().gap_1().p_2().children(
         [
-            ("Playlists", "ui.playlists", LibraryTab::Playlists),
-            ("Albums", "ui.albums", LibraryTab::Albums),
-            ("Artists", "ui.artists", LibraryTab::Artists),
+            ("Playlists", keys::ui::PLAYLISTS, LibraryTab::Playlists),
+            ("Albums", keys::ui::ALBUMS, LibraryTab::Albums),
+            ("Artists", keys::ui::ARTISTS, LibraryTab::Artists),
         ]
         .map(|(id, key, target)| tab_button(id, tr(&app.state, key), target, tab == target)),
     )
@@ -202,25 +196,25 @@ fn browse_links(app: &EchoApp, cx: &mut Context<EchoApp>) -> Div {
         .child(browse_link(
             "top-tracks",
             "icons/star.svg",
-            tr(&app.state, "desktop.top_tracks"),
+            tr(&app.state, keys::library::TOP_TRACKS),
             echo_core::intent::open_top_tracks,
         ))
         .child(browse_link(
             "recently-played",
             "icons/clock.svg",
-            tr(&app.state, "desktop.recently_played"),
+            tr(&app.state, keys::library::RECENTLY_PLAYED),
             echo_core::intent::open_recently_played,
         ))
         .child(browse_link(
             "top-artists",
             "icons/mic.svg",
-            tr(&app.state, "desktop.top_artists"),
+            tr(&app.state, keys::library::TOP_ARTISTS),
             echo_core::intent::open_top_artists,
         ))
         .child(browse_link(
             "whats-new",
             "icons/sparkles.svg",
-            tr(&app.state, "desktop.whats_new"),
+            tr(&app.state, keys::desktop::WHATS_NEW),
             echo_core::intent::open_whats_new,
         ))
 }
@@ -307,7 +301,7 @@ impl LibraryRow {
                 ..Self::default()
             },
             LibraryNode::Playlist { playlist, indent } => Self {
-                label: playlist.name.clone().into(),
+                label: list_title(state, &playlist.id, &playlist.name),
                 label_color: fg,
                 indent_px: *indent as f32 * 14.0,
                 thumb_url: playlist
@@ -316,7 +310,7 @@ impl LibraryRow {
                     .or_else(|| playlist.image_url.clone()),
                 has_thumb: true,
                 pinned: state.ui.library_config.pinned.contains(&playlist.id),
-                liked: playlist.id == "LIKED_SONGS",
+                liked: playlist.id == BuiltInList::LikedSongs.id(),
                 local: playlist.id.starts_with("local-playlist:"),
                 drag_source,
                 ..Self::default()
@@ -371,7 +365,7 @@ fn library_rows(
 
             // Local playlists and echo's own folders look like Spotify's in the
             // sidebar, so they are tagged to keep the distinction visible.
-            let local_badge = local.then(|| tr(&this.state, "desktop.local_badge"));
+            let local_badge = local.then(|| tr(&this.state, keys::desktop::LOCAL_BADGE));
 
             // Playlists can be dragged between folders, the pinned block and the
             // loose list, and folders among themselves; every playlist-tab row
@@ -490,7 +484,9 @@ fn library_rows(
 
 fn library_drag_source(node: &LibraryNode) -> Option<(String, SharedString)> {
     match node {
-        LibraryNode::Playlist { playlist, .. } if !is_fixed_library_row(&playlist.id) => {
+        LibraryNode::Playlist { playlist, .. }
+            if !BuiltInList::is_fixed_library_row(&playlist.id) =>
+        {
             Some((playlist.id.clone(), playlist.name.clone().into()))
         }
         LibraryNode::Playlist { .. } => None,

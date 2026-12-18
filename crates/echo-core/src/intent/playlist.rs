@@ -1,7 +1,7 @@
 use crate::{
     app::{ActiveView, AppState},
     events::AppEvent,
-    models::{LibraryNode, Playlist, Track, TrackListContextKind, TrackSource},
+    models::{BuiltInList, LibraryNode, Playlist, Track, TrackListContextKind, TrackSource},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +29,7 @@ pub struct DuplicatePrompt {
 }
 
 pub fn owns_playlist(state: &AppState, id: &str) -> bool {
-    if id == "LIKED_SONGS" || id.starts_with("local-") {
+    if id == BuiltInList::LikedSongs.id() || id.starts_with("local-") {
         return false;
     }
     let Some(user) = state.data.user_id.as_ref() else {
@@ -137,7 +137,10 @@ pub fn submit_playlist_edit(state: &mut AppState) -> Option<AppEvent> {
 }
 
 pub fn toggle_follow_playlist(state: &AppState, id: &str) -> Option<AppEvent> {
-    if id.is_empty() || id == "LIKED_SONGS" || id.starts_with("local-") || owns_playlist(state, id)
+    if id.is_empty()
+        || id == BuiltInList::LikedSongs.id()
+        || id.starts_with("local-")
+        || owns_playlist(state, id)
     {
         return None;
     }
@@ -171,7 +174,7 @@ pub fn drop_tracks_on_library_row(
     else {
         return Vec::new();
     };
-    if playlist.id == "LIKED_SONGS" {
+    if playlist.id == BuiltInList::LikedSongs.id() {
         let unliked: Vec<String> = tracks
             .into_iter()
             .filter(|track| {
@@ -214,7 +217,10 @@ pub fn drop_tracks_in_tracklist(
         return None;
     }
     if state.ui.track_sort != crate::app::TrackSort::Original || !state.ui.track_sort_ascending {
-        state.set_status(state.t("messages.reorder_requires_original"), 3);
+        state.set_status(
+            state.t(crate::i18n::keys::messages::REORDER_REQUIRES_ORIGINAL),
+            3,
+        );
         return None;
     }
     let playlist = Playlist {
@@ -246,7 +252,7 @@ pub fn playlist_page_actions(state: &AppState) -> Vec<PlaylistPageAction> {
         return Vec::new();
     };
     match c.kind {
-        TrackListContextKind::Playlist if c.id != "LIKED_SONGS" => {
+        TrackListContextKind::Playlist if c.id != BuiltInList::LikedSongs.id() => {
             if owns_playlist(state, &c.id) {
                 vec![Edit, Queue, Refresh, CopyLink, Delete]
             } else {
@@ -276,7 +282,7 @@ pub fn page_context_saved(state: &AppState) -> bool {
 pub fn page_context_link(state: &AppState) -> Option<String> {
     let c = state.data.active_tracklist_context.as_ref()?;
     let kind = match c.kind {
-        TrackListContextKind::Playlist if c.id != "LIKED_SONGS" => "playlist",
+        TrackListContextKind::Playlist if c.id != BuiltInList::LikedSongs.id() => "playlist",
         TrackListContextKind::Album => "album",
         _ => return None,
     };
